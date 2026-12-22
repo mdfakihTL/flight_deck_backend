@@ -1,7 +1,8 @@
 # Runs the Opportunity Radar's switched-on automations once a day at 7:00 AM IST.
 # Needs the repository secret RADAR_CRON_TOKEN (Settings → Secrets and variables → Actions), the
-# same value as RADAR_CRON_TOKEN on Render. The API answers at once (202) and does the work itself;
-# the first call can take a minute while Render's free plan wakes up, hence the retries.
+# same value as RADAR_CRON_TOKEN on Render. Render's free plan sleeps when idle and answers 502 until
+# the API is up, so the first step waits for its health check. The API then answers the second step at
+# once (202) and does the work itself.
 name: Radar daily automations
 
 on:
@@ -11,16 +12,33 @@ on:
 
 permissions: {}
 
+env:
+  API: ${{ vars.FLIGHTDECK_API_URL || 'https://flightdeck-api-u7bf.onrender.com' }}
+
 jobs:
   tick:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
+      - name: Wait for FlightDeck's API to be up
+        env:
+          WAIT_SECONDS: '300'
+        run: |
+          while true; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 "$API/healthz" || true)
+            if [ "$code" = "200" ]; then echo "The API is up after ${SECONDS}s."; exit 0; fi
+            echo "Not up yet after ${SECONDS}s (HTTP $code)."
+            if [ "$SECONDS" -ge "$WAIT_SECONDS" ]; then break; fi
+            sleep 10
+          done
+          echo "::error::FlightDeck's API did not come up within ${WAIT_SECONDS}s (last answer: HTTP $code). Check its logs on Render."
+          exit 1
+
       - name: Ask FlightDeck's API to run switched-on Radar automations
         env:
           TOKEN: ${{ secrets.RADAR_CRON_TOKEN }}
-          API: ${{ vars.FLIGHTDECK_API_URL || 'https://flightdeck-api-u7bf.onrender.com' }}
         run: |
           if [ -z "$TOKEN" ]; then echo "::error::Set the RADAR_CRON_TOKEN repository secret first."; exit 1; fi
-          curl --fail-with-body -sS --retry 4 --retry-delay 30 --retry-all-errors --max-time 120 \
+          # --retry covers timeouts and 5xx answers only: a wrong key (401) fails at once.
+          curl --fail-with-body -sS --retry 2 --retry-delay 15 --max-time 60 \
             -X POST -H "Authorization: Bearer $TOKEN" "$API/api/radar/automations/tick"
