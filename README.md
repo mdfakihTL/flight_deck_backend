@@ -32,8 +32,8 @@ To make a signed-in call, send `Authorization: Bearer <token>` with the token fr
 | Method and path | Who | What it does |
 |---|---|---|
 | `GET /healthz` | anyone | Checks the server and the database (Render's health check). |
-| `POST /api/auth/login` | anyone | Takes `{ username, password }` and returns `{ token, expiresAt, user }`. |
-| `GET /api/auth/me` | signed in | Returns the account behind the token. |
+| `POST /api/auth/login` | anyone | Takes `{ username, password }` and returns `{ token, expiresAt, user, settings }`. |
+| `GET /api/auth/me` | signed in | Returns the account behind the token, and the app-wide `settings` (`{ demoData }`). |
 | `POST /api/auth/logout` | signed in | Ends this session. |
 | `POST /api/auth/password` | signed in | Takes `{ currentPassword, newPassword }`. Changes your own password, keeps this session and signs out the others. A wrong current password gets a 403 (the app stays signed in); after 5 wrong tries the form waits 15 minutes. |
 | `GET /api/radar/agents` | super admin | Lists which Radar agents Open WebUI has (`ready`, `missing`). |
@@ -68,6 +68,7 @@ To make a signed-in call, send `Authorization: Bearer <token>` with the token fr
 | `POST /api/architecture/runs/:id/revise` | same | `{ text }`: ask for changes to the document; the agent writes a new version. |
 | `POST /api/architecture/runs/:id/retry` | same | A run that stopped: resends a start that never came back (same key, so never a second run) or asks the agent to carry on. |
 | `POST /api/architecture/runs/:id/decision` | tech lead, Head of Tech, super admin | `{ decision: approved \| changes_requested \| rejected, docVersion, comment? }`: the H2 tech sign-off on the version the tech lead read; `409 newer_version` if the agent has written a newer one since. Never by the person who started the run. A comment is required unless approved; asked-for changes go straight to the agent. |
+| `POST /api/admin/demo-data` | super admin | `{ on }`. Shows or hides FlightDeck's made-up demo data on every seat. Off by default; each change goes to the audit log. |
 | `GET /api/admin/users` | super admin | Lists every account. Hashes are never included. |
 | `GET /api/admin/audit?limit=50` | super admin | Shows recent sign-ins, password changes and Radar calls. |
 | `GET /api/admin/whoami` | super admin | Shows the address the API sees for you and the proxy headers, to check the visitor address comes through. |

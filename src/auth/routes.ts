@@ -5,6 +5,7 @@ import type { Config } from '../config.js';
 import type { Db } from '../db/db.js';
 import { HttpError, ok } from '../http/envelope.js';
 import { findPasswordHash, findUserByUsername, recordFailedLogin, recordSuccessfulLogin, reserveLoginAttempt, setPassword, toPublicUser, type PublicUser } from '../users/usersRepo.js';
+import { readSettings, type AppSettings } from '../settings/settingsRepo.js';
 import { userOf, type Guards } from './guard.js';
 import { burnPasswordCheck, hashPassword, MAX_PASSWORD_LENGTH, verifyPassword } from './password.js';
 import { newPasswordProblem } from './passwordRules.js';
@@ -28,6 +29,7 @@ export interface LoginResult {
   token: string;
   expiresAt: string;
   user: PublicUser;
+  settings: AppSettings;
 }
 
 const WRONG = 'Wrong username or password.';
@@ -101,7 +103,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: { db: Db; config:
       throttle.clear(key);
       purgeOldSessions(db).catch((err: unknown) => req.log.warn({ err }, 'session purge failed'));
       await audit(req, { action: 'auth.login', outcome: 'ok', userId: user.id, username: user.username });
-      const result: LoginResult = { token, expiresAt: expiresAt.toISOString(), user: toPublicUser(user) };
+      const result: LoginResult = { token, expiresAt: expiresAt.toISOString(), user: toPublicUser(user), settings: await readSettings(db) };
       return ok(result);
     },
   );
@@ -143,7 +145,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: { db: Db; config:
   );
 
   app.get('/api/auth/me', { preHandler: guards.requireUser }, async (req) =>
-    ok({ user: userOf(req), expiresAt: req.sessionExpiresAt?.toISOString() ?? null }),
+    ok({ user: userOf(req), expiresAt: req.sessionExpiresAt?.toISOString() ?? null, settings: await readSettings(db) }),
   );
 
   app.post('/api/auth/logout', { preHandler: guards.requireUser }, async (req) => {
