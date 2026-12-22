@@ -195,6 +195,37 @@ pilot fence: new tables, a new app), and the tech lead signs the document off: t
 - Every start, set of answers, revision, retry and decision is in `audit_log` as `architecture.*`, without
   the text itself.
 
+### Requests to POA (`src/poa/`, migration `009_poa.sql`)
+
+People raise requests to POA (the team's Parsing & Orchestration Agent) from the Requests screen, answer
+its questions and approve its plan there. POA then runs the team pipeline: architecture, Jira, coding,
+testing, hand-off and hosting.
+
+- **How FlightDeck reaches POA.** FlightDeck never calls POA itself and holds no POA token. It asks POA's
+  agent in TLE's Open WebUI (model `POA_OPENWEBUI_MODEL`, default `delulu-poa`) to run one function of its
+  tool (`POA_OPENWEBUI_TOOL`, default `delulu_poa`) with exact arguments, in a short chat that is deleted
+  afterwards (`poaAgent.ts`). Only the tool's own result is used, and only if the model ran exactly that
+  function with exactly those arguments; the model's prose is never used.
+- **Every action is signed** (`poaSignature.ts`). A request's text is shown to the agent, so it could try to
+  talk the agent into another action (approve, answer, cancel). FlightDeck signs each call with
+  `POA_ACTION_SECRET`: an HMAC over the function name, the time and each argument. The tool refuses any
+  call from FlightDeck's Open WebUI account without a valid signature for exactly that call (made in the
+  last 10 minutes, used once), before anything reaches POA. Set the tool's valves `flightdeck_secret` (the
+  same value) and `signed_accounts` (FlightDeck's Open WebUI account). Without the secret, FlightDeck
+  says POA is not connected.
+- **Who may do what** (`poaRules.ts`, the app's permission names). Anyone with "Raise a request" raises.
+  People see their own requests; seats with "See every request" see all. Questions about a request (what to
+  build, which project) are for the person who asked or a product owner. Approvals are never the asker's
+  own: plan approval (a product owner or a tech lead), Jira confirmation, design review, and the
+  architecture (the tech lead or the Head of Technology, the same people as the Architecture screen's
+  sign-off). The super admin may do everything. An unknown kind of question is for the super admin only.
+  Every rule is checked on the server, against the question as POA has it at that moment.
+- **No personal details leave.** Titles, descriptions, answers, notes and cancel reasons pass through the
+  PII Shield (`cleanText` / `cleanField`: emails, phone numbers, Aadhaar and PAN removed) before POA.
+- **Live links.** A request's live address is passed on only when it is a plain `https://` address.
+- `poa_requests` keeps who asked, the title and the last status seen; POA keeps the request itself. Every
+  raise, answer, decision and cancel is in `audit_log` as `poa.*`.
+
 ### Sign-in safety
 
 - Passwords are stored as scrypt hashes only. Tokens are 256-bit random values, and the database keeps
@@ -297,6 +328,9 @@ address. `TRUST_PROXY_HOPS` is only the fallback when the header is missing. Che
 | `PROJECT_MEMORY_URL` | for the Radar | | `https://project-memory-ten.vercel.app/mcp`. A pasted `?project=` is read too. |
 | `PROJECT_MEMORY_KEY` | for the Radar | | The Radar's key (role `radar-agent`). |
 | `PROJECT_MEMORY_PROJECTS` | | `alumni` | For example `alumni,trainers_portal_android`. |
+| `POA_ACTION_SECRET` | for requests to POA | | 32+ characters. Signs every action; the same value as the `delulu_poa` tool's valve `flightdeck_secret`. |
+| `POA_OPENWEBUI_MODEL` | | `delulu-poa` | POA's agent in Open WebUI. |
+| `POA_OPENWEBUI_TOOL` | | `delulu_poa` | Its tool's id in Open WebUI. |
 | `RADAR_CRON_TOKEN` | for the daily schedule | | 32+ characters. The same value as the GitHub repository secret `RADAR_CRON_TOKEN`. |
 
 ## Other commands

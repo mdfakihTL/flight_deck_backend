@@ -53,6 +53,7 @@ export function testConfig(over: Partial<Config> = {}): Config {
     loginIpMaxFailures: 100,
     loginRatePerMinute: 1_000,
     logLevel: 'silent',
+    poaAgent: { model: 'delulu-poa', toolId: 'delulu_poa', secret: 'flightdeck-test-secret-0123456789abcdef' },
     ...over,
   };
 }

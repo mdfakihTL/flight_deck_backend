@@ -15,7 +15,7 @@ import { SEAT_ACCOUNTS } from '../src/users/seats.js';
 import { countUsers, findUserByUsername, listAccounts, setPassword } from '../src/users/usersRepo.js';
 import { pgliteDb, testDb } from './helpers.js';
 
-const ALL_MIGRATIONS = ['001_init.sql', '002_radar.sql', '003_radar_starter.sql', '004_radar_clear_starter.sql', '005_radar_automations.sql', '006_radar_context.sql', '007_radar_news.sql', '008_architecture.sql', '009_radar_schedule.sql'];
+const ALL_MIGRATIONS = ['001_init.sql', '002_radar.sql', '003_radar_starter.sql', '004_radar_clear_starter.sql', '005_radar_automations.sql', '006_radar_context.sql', '007_radar_news.sql', '008_architecture.sql', '009_poa.sql', '009_radar_schedule.sql'];
 
 describe('migrations', () => {
   it('apply once, in order, and a second run does nothing', async () => {
