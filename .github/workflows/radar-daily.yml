@@ -1,13 +1,18 @@
-# Runs the Opportunity Radar's switched-on automations once a day at 7:00 AM IST.
-# Needs the repository secret RADAR_CRON_TOKEN (Settings → Secrets and variables → Actions), the
-# same value as RADAR_CRON_TOKEN on Render. Render's free plan sleeps when idle and answers 502 until
-# the API is up, so the first step waits for its health check. The API then answers the second step at
-# once (202) and does the work itself.
+# Wakes FlightDeck's API during the night so it is up for the Opportunity Radar's daily run at 7:00 AM IST.
+# The API's own timer starts the run: GitHub's scheduler has been 5 to 6 hours late, so a call at any time
+# but 7:00 AM IST runs nothing. Once awake, and while an automation is switched on, the API stays awake by
+# itself until 7:00. Four calls, because GitHub can delay or drop any of them; one landing between 11 PM and
+# 7 AM IST is enough.
+# Needs the repository secret RADAR_CRON_TOKEN (Settings → Secrets and variables → Actions), the same value
+# as RADAR_CRON_TOKEN on Render. Render's free plan answers 502 until the API is up, so the first step waits.
 name: Radar daily automations
 
 on:
   schedule:
-    - cron: '30 1 * * *' # 01:30 UTC = 07:00 IST
+    - cron: '43 17 * * *' # 11:13 PM IST
+    - cron: '43 18 * * *' # 12:13 AM IST
+    - cron: '43 20 * * *' # 2:13 AM IST
+    - cron: '43 22 * * *' # 4:13 AM IST
   workflow_dispatch: {}
 
 permissions: {}
@@ -34,7 +39,7 @@ jobs:
           echo "::error::FlightDeck's API did not come up within ${WAIT_SECONDS}s (last answer: HTTP $code). Check its logs on Render."
           exit 1
 
-      - name: Ask FlightDeck's API to run switched-on Radar automations
+      - name: Check the key and hear when the next run is
         env:
           TOKEN: ${{ secrets.RADAR_CRON_TOKEN }}
         run: |

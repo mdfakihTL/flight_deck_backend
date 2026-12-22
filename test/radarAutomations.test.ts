@@ -7,11 +7,14 @@ import type { RadarIdea } from '../src/radar/ideasRepo.js';
 import type { OpenWebUIClient } from '../src/radar/openWebUI.js';
 import type { ProjectMemoryClient } from '../src/radar/projectMemory.js';
 import type { RadarRun } from '../src/radar/runsRepo.js';
+import { istDay } from '../src/radar/schedule.js';
 import type { RadarSignal } from '../src/radar/signalsRepo.js';
 import { addUser, call, login, testApp, testConfig, testDb } from './helpers.js';
 
 const PW = 'kQm7-xP4r-Zt9w-Hb2n';
 const CRON = 'c'.repeat(40);
+/** Automatic runs start only at 7:00 AM IST, so these servers think it is just past it today. */
+const atSeven = () => Date.parse(`${istDay(Date.now())}T07:01:00+05:30`);
 
 interface Listed {
   automations: RadarAutomation[];
@@ -56,7 +59,7 @@ describe('the live Radar’s card-building automations', () => {
     db = await testDb();
     await addUser(db, { username: 'rajiv', password: PW, role: 'head_of_tech' });
     await addUser(db, { username: 'superadmin', password: PW, role: 'super_admin' });
-    app = await testApp({ db, config: testConfig({ radarCronToken: CRON }), openWebUI: fakeOpenWebUI(seen, answer), projectMemory: memory });
+    app = await testApp({ db, config: testConfig({ radarCronToken: CRON }), openWebUI: fakeOpenWebUI(seen, answer), projectMemory: memory, now: atSeven });
     boss = await login(app, 'superadmin', PW);
     rajiv = await login(app, 'rajiv', PW);
   });
@@ -143,7 +146,7 @@ describe('the live Radar’s card-building automations', () => {
     // outside_cards already made a real run today: nothing is due.
     const tick = await call<{ started: string[]; enabled: string[] }>(app, 'POST', '/api/radar/automations/tick', { token: CRON });
     expect(tick.status).toBe(202);
-    expect(tick.body.data).toEqual({ started: [], enabled: ['outside_cards'] });
+    expect(tick.body.data).toEqual({ started: [], enabled: ['outside_cards'], nextRunAt: expect.any(String) });
     await call(app, 'POST', '/api/radar/automations/outside_cards/switch', { token: boss, body: { on: false } });
     expect((await auto('outside_cards')).enabled).toBe(false);
   });
@@ -173,7 +176,7 @@ describe('the scheduler on a fresh day', () => {
     const db = await testDb();
     await addUser(db, { username: 'superadmin', password: PW, role: 'super_admin' });
     const seen = { prompts: [] as string[] };
-    const app = await testApp({ db, config: testConfig({ radarCronToken: CRON }), openWebUI: fakeOpenWebUI(seen, { next: '{"cards":[{"title":"Mentor booking","kind":"gap"}]}' }), projectMemory: memory });
+    const app = await testApp({ db, config: testConfig({ radarCronToken: CRON }), openWebUI: fakeOpenWebUI(seen, { next: '{"cards":[{"title":"Mentor booking","kind":"gap"}]}' }), projectMemory: memory, now: atSeven });
     const boss = await login(app, 'superadmin', PW);
     // Tested yesterday (as far as today's cap knows): mark it tested and on, with no run today.
     await db.query("UPDATE radar_automations SET tested_at = now() - interval '2 days', enabled = TRUE WHERE id = 'inside_cards'");

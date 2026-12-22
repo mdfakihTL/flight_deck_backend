@@ -52,7 +52,7 @@ To make a signed-in call, send `Authorization: Bearer <token>` with the token fr
 | `POST /api/radar/automations/:id/test` | super admin | Runs it as a test: the agent says what it would make; nothing is made. A test that finds nothing new still counts. One test (or one successful run) is needed before it can be switched on. |
 | `POST /api/radar/automations/:id/run` | super admin | Runs it for real (no test needed first): makes the cards (or, for news, the signals), marked as made by the agent. At most 3 real runs a day per automation. |
 | `POST /api/radar/automations/:id/switch` | super admin | `{ on }`. Only a switched-on automation runs on the daily schedule. |
-| `POST /api/radar/automations/tick` | scheduler key | `Authorization: Bearer <RADAR_CRON_TOKEN>`. Answers 202 at once, then runs each switched-on automation that has not made a real run today. Called by `.github/workflows/radar-daily.yml` at 7:00 AM IST. |
+| `POST /api/radar/automations/tick` | scheduler key | `Authorization: Bearer <RADAR_CRON_TOKEN>`. The night's wake-up call, from `.github/workflows/radar-daily.yml`. Answers 202 with `{ started, enabled, nextRunAt }`. It starts the day's runs only between 7:00 and 7:05 AM IST, if the server's own timer has not; at any other time it runs nothing. |
 | `GET /api/radar/context` | super admin | Business context: every source (notes and files, without their text), counts per topic, upload limits. |
 | `POST /api/radar/context/notes` | super admin | `{ title, topic, text, pinned }`. Up to 300,000 characters of text. |
 | `POST /api/radar/context/files` | super admin | A form upload: `topic`, `pinned` and up to 8 `files` (10 MB each, 30 MB in all). PDF, Word, PowerPoint, Excel, CSV, text, Markdown, JSON, HTML. Returns `{ added, failed }`, each failure with a plain reason. |
@@ -134,8 +134,19 @@ Every card is cleaned, compared with what is already on the Radar (titles are co
 picks or deletes it. Rules: a test first, then switch on; 3 real runs and 10 tests a day each; one run per
 automation at a time; a scheduled run only for a switched-on automation that has not run today.
 
-**The daily schedule.** Render's free plan sleeps, so the server keeps no timer. GitHub Actions calls the
-tick route each morning instead. To turn it on: make a key (`openssl rand -hex 32`), set it as
+**The daily schedule.** Switched-on automations run by themselves at 7:00 AM IST, once a day, and at no other
+time. The server's own timer starts them (`src/radar/dailyScheduler.ts`); the day is claimed in
+`radar_automations.schedule_day`, so two timers or calls never run it twice. The automations go one after
+another (news first, since cards are built from it), so later ones start when the one before is done. If the
+server is down from 7:00 to 7:05, that day is skipped, never run late; if it stops halfway (a deploy, a
+restart), the rest of that day is skipped too. `audit_log` shows what was due (`radar.schedule_started`) and
+how each run ended (`radar.automation_run`). GitHub's scheduler has started 5 to 6 hours late, so it does
+not start the runs: it calls the tick route four times a night to wake Render's free server. From 11:00 PM
+IST, while an automation is on, the server then visits its own address (`RENDER_EXTERNAL_URL`, set by Render)
+every 10 minutes to stay awake until 7:00. That uses up to 8 of the workspace's free hours a night (750 a
+month, shared by its free services); on a paid plan, which never sleeps, the wake-up calls are not needed.
+GitHub switches a public repository's schedules off after 60 days without activity: re-enable it under
+Actions. Only the live server (`NODE_ENV=production`) runs the timer. To turn it on: make a key (`openssl rand -hex 32`), set it as
 `RADAR_CRON_TOKEN` in Render's dashboard and as a repository secret with the same name on GitHub. Run the
 workflow once by hand (Actions → Radar daily automations → Run workflow) to check it.
 

@@ -49,8 +49,10 @@ export interface Config {
   logLevel: string;
   openWebUI?: OpenWebUIConfig;
   projectMemory?: ProjectMemoryConfig;
-  /** The scheduler's key for POST /api/radar/automations/tick (GitHub Actions sends it). Unset: no scheduled runs. */
+  /** The wake-up call's key for POST /api/radar/automations/tick (GitHub Actions sends it). Unset: no daily runs at all. */
   radarCronToken?: string;
+  /** The server's own public address (Render sets it), visited before the daily run so a free server stays awake. */
+  publicUrl?: string;
   architectureAgent?: ArchAgentConfig;
 }
 
@@ -88,6 +90,7 @@ const EnvSchema = z.object({
   PROJECT_MEMORY_PROJECTS: z.string().trim().default('alumni'),
   ARCH_AGENT_URL: optionalText,
   ARCH_AGENT_KEY: optionalText,
+  RENDER_EXTERNAL_URL: optionalText,
   RADAR_CRON_TOKEN: z.string().trim().refine((v) => v === '' || v.length >= 32, 'RADAR_CRON_TOKEN must be at least 32 characters (eg openssl rand -hex 32).').default(''),
 });
 
@@ -180,6 +183,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     ...(openWebUI ? { openWebUI } : {}),
     ...(projectMemory ? { projectMemory } : {}),
     ...(e.RADAR_CRON_TOKEN ? { radarCronToken: e.RADAR_CRON_TOKEN } : {}),
+    ...(isHttps(e.RENDER_EXTERNAL_URL) ? { publicUrl: e.RENDER_EXTERNAL_URL.replace(/\/+$/, '') } : {}),
     ...(architectureAgent ? { architectureAgent } : {}),
   };
 }

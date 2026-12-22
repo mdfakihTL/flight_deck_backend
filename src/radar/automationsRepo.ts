@@ -85,6 +85,19 @@ export async function setEnabled(db: Queryable, id: AutomationId, enabled: boole
   await db.query('UPDATE radar_automations SET enabled = $2, updated_by = $3, updated_at = now() WHERE id = $1', [id, enabled, actor.id]);
 }
 
+/**
+ * Claims the day's scheduled run, once: the first caller gets the switched-on automations in schedule
+ * order, every later caller that day gets none.
+ */
+export async function claimScheduleDay(db: Queryable, day: string): Promise<AutomationId[]> {
+  const { rows } = await db.query<{ id: AutomationId; enabled: boolean }>(
+    'UPDATE radar_automations SET schedule_day = $1::date WHERE schedule_day IS DISTINCT FROM $1::date RETURNING id, enabled',
+    [day],
+  );
+  const on = new Set(rows.filter((r) => r.enabled).map((r) => r.id));
+  return AUTOMATION_IDS.filter((id) => on.has(id));
+}
+
 /** Switched-on automations, in schedule order (news, then outside cards, then inside cards). */
 export async function enabledAutomations(db: Queryable): Promise<AutomationId[]> {
   const { rows } = await db.query<{ id: AutomationId }>('SELECT id FROM radar_automations WHERE enabled');

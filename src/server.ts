@@ -3,6 +3,7 @@ import { createArchAgentClient } from './architecture/archAgentClient.js';
 import { ConfigError, loadConfig, loadDotEnv } from './config.js';
 import { createPgDb } from './db/db.js';
 import { migrate } from './db/migrate.js';
+import { startDailyScheduler, visitor } from './radar/dailyScheduler.js';
 import { createOpenWebUIClient } from './radar/openWebUI.js';
 import { createProjectMemoryClient } from './radar/projectMemory.js';
 import { countUsers } from './users/usersRepo.js';
@@ -36,8 +37,10 @@ async function main(): Promise<void> {
   }
   if (config.env === 'production' && config.corsOrigins.length === 0) app.log.warn('CORS_ORIGINS is empty: browsers on another address cannot call this API.');
 
+  let schedule: ReturnType<typeof startDailyScheduler> | undefined;
   const stop = async (signal: string): Promise<void> => {
     app?.log.info({ signal }, 'shutting down');
+    schedule?.stop();
     await app?.close();
     await db.close();
     process.exit(0);
@@ -46,6 +49,16 @@ async function main(): Promise<void> {
   process.once('SIGINT', () => void stop('SIGINT'));
 
   await app.listen({ port: config.port, host: config.host });
+
+  // The live server only: a laptop on the same database must not make the daily run.
+  if (config.env === 'production' && config.radarCronToken) {
+    schedule = startDailyScheduler({
+      runDue: app.radarAutomations.runDue,
+      anyEnabled: app.radarAutomations.anyEnabled,
+      ...(config.publicUrl ? { keepAwake: visitor(config.publicUrl) } : {}),
+      log: app.log,
+    });
+  }
 }
 
 main().catch((err: unknown) => {

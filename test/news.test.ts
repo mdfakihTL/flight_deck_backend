@@ -12,7 +12,8 @@ import { addUser, call, login, testApp, testConfig, testDb } from './helpers.js'
 
 const PW = 'kQm7-xP4r-Zt9w-Hb2n';
 const CRON = 'c'.repeat(40);
-const NOW = Date.parse('2026-12-17T06:00:00Z');
+/** 7:00 AM IST: the only time the schedule runs. */
+const NOW = Date.parse('2026-12-17T01:30:00Z');
 const day = (d: number) => new Date(NOW - d * 86_400_000).toUTCString();
 
 const googleItem = (title: string, source: string, ago: number, link = `https://news.google.com/rss/articles/${encodeURIComponent(title)}`) =>
