@@ -1,9 +1,11 @@
 import { unzipSync } from 'fflate';
+import { readMarkup } from './markup.js';
 
 /**
  * Text out of the files subject experts upload: PDF, Word, PowerPoint, Excel, CSV, plain text,
  * Markdown, JSON and HTML. Only the text is kept. Office files are zips of XML: entries are size-checked
- * before they are opened, so a zip bomb is refused. Old binary formats (.doc, .ppt, .xls) and images are
+ * before they are opened, so a zip bomb is refused. Markup is read in one pass (markup.ts): a pattern over a
+ * whole file can be made to take minutes by a file built for it. Old binary formats (.doc, .ppt, .xls) and images are
  * refused with a plain reason.
  */
 
@@ -12,7 +14,9 @@ export type FileType = (typeof FILE_TYPES)[number];
 
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 /** An Office file's XML, unpacked, may be at most this big in all. */
-const MAX_UNZIPPED_BYTES = 60 * 1024 * 1024;
+const MAX_UNZIPPED_BYTES = 15 * 1024 * 1024;
+/** Far more words than any agent is given; the rest of a longer page or text file is not read. */
+const MAX_CHARS = 2_000_000;
 const MAX_SHEET_ROWS = 5_000;
 
 export class FileTextError extends Error {
@@ -38,18 +42,6 @@ export function fileTypeOf(name: string, bytes: Uint8Array): FileType {
   return type;
 }
 
-const ENTITY: Readonly<Record<string, string>> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-
-export function decodeEntities(s: string): string {
-  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
-    if (e[0] === '#') {
-      const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : ' ';
-    }
-    return ENTITY[e.toLowerCase()] ?? m;
-  });
-}
-
 const utf8 = (b: Uint8Array): string => new TextDecoder('utf-8', { fatal: false }).decode(b).replace(/^\uFEFF/, '');
 
 /** Only the entries we need, each size-checked before it is unpacked. */
@@ -61,7 +53,7 @@ function unzip(bytes: Uint8Array, want: (name: string) => boolean): Record<strin
       filter: (f) => {
         if (!want(f.name)) return false;
         total += f.originalSize;
-        if (total > MAX_UNZIPPED_BYTES) throw new FileTextError('This file unpacks to far more than it says: it was refused.');
+        if (total > MAX_UNZIPPED_BYTES) throw new FileTextError('This file is too big to read: over 15 MB once unpacked. Save the part that matters as a file of its own.');
         return true;
       },
     });
@@ -74,14 +66,29 @@ function unzip(bytes: Uint8Array, want: (name: string) => boolean): Record<strin
 
 const byNumber = (a: string, b: string): number => Number(a.match(/(\d+)\.xml$/)?.[1] ?? 0) - Number(b.match(/(\d+)\.xml$/)?.[1] ?? 0);
 
-/** The text runs of an Office XML part, one line per paragraph. Runs hold plain text, never other tags. */
+/** The text runs of an Office XML part, one line per paragraph. */
 function xmlRuns(xml: string, run: string, paragraph: string): string {
-  const runs = new RegExp(`<${run}(?:\\s[^>]*)?>([^<]*)</${run}>`, 'g');
-  return xml
-    .split(`</${paragraph}>`)
-    .map((p) => decodeEntities([...p.matchAll(runs)].map((m) => m[1] ?? '').join('')))
-    .filter((t) => t.trim())
-    .join('\n');
+  const lines: string[] = [];
+  let line: string[] = [];
+  let inRun = false;
+  const endLine = (): void => {
+    if (line.join('').trim()) lines.push(line.join(''));
+    line = [];
+  };
+  readMarkup(xml, 'xml', {
+    open: (n) => {
+      if (n === run) inRun = true;
+    },
+    text: (t) => {
+      if (inRun) line.push(t);
+    },
+    close: (n) => {
+      if (n === run) inRun = false;
+      else if (n === paragraph) endLine();
+    },
+  });
+  endLine();
+  return lines.join('\n');
 }
 
 function docxText(bytes: Uint8Array): string {
@@ -105,39 +112,91 @@ function pptxText(bytes: Uint8Array): string {
     .join('\n\n');
 }
 
+/** Every shared string of a workbook, without its reading aids (rPh). */
+function sharedStrings(xml: string): string[] {
+  const all: string[] = [];
+  let now: string[] | null = null;
+  let aside = 0;
+  let inText = false;
+  readMarkup(xml, 'xml', {
+    open: (n) => {
+      if (n === 'si') now = [];
+      else if (n === 'rPh') aside += 1;
+      else if (n === 't') inText = true;
+    },
+    text: (t) => {
+      if (now && inText && aside === 0) now.push(t);
+    },
+    close: (n) => {
+      if (n === 'rPh') aside -= 1;
+      else if (n === 't') inText = false;
+      else if (n === 'si' && now) {
+        all.push(now.join(''));
+        now = null;
+      }
+    },
+  });
+  return all;
+}
+
+/** A sheet's rows that hold something, cells split by a bar. */
+function sheetRows(xml: string, shared: readonly string[], limit: number): string[] {
+  const rows: string[] = [];
+  let seen = 0;
+  let cells: string[] = [];
+  let kind = '';
+  let value: string[] = [];
+  let reading = false;
+  readMarkup(xml, 'xml', {
+    open: (n, attr) => {
+      if (n === 'row') cells = [];
+      else if (n === 'c') {
+        kind = attr('t');
+        value = [];
+      } else if (n === 'v' || (n === 't' && kind === 'inlineStr')) reading = true;
+    },
+    text: (t) => {
+      if (reading) value.push(t);
+    },
+    close: (n) => {
+      if (n === 'v' || n === 't') reading = false;
+      else if (n === 'c') cells.push((kind === 's' ? (shared[Number(value.join(''))] ?? '') : value.join('')).trim());
+      else if (n === 'row') {
+        seen += 1;
+        if (seen <= limit && cells.some(Boolean)) rows.push(cells.join(' | '));
+      }
+    },
+  });
+  return rows;
+}
+
 function xlsxText(bytes: Uint8Array): string {
   const parts = unzip(bytes, (n) => n === 'xl/sharedStrings.xml' || n === 'xl/workbook.xml' || /^xl\/worksheets\/sheet\d+\.xml$/.test(n));
-  const shared = [...(parts['xl/sharedStrings.xml'] ?? '').matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => decodeEntities((m[1] ?? '').replace(/<rPh[\s\S]*?<\/rPh>/g, '').replace(/<[^>]+>/g, '')));
-  const names = [...(parts['xl/workbook.xml'] ?? '').matchAll(/<sheet\b[^>]*\bname="([^"]*)"/g)].map((m) => decodeEntities(m[1] ?? ''));
+  const shared = sharedStrings(parts['xl/sharedStrings.xml'] ?? '');
+  const names: string[] = [];
+  readMarkup(parts['xl/workbook.xml'] ?? '', 'xml', { open: (n, attr) => void (n === 'sheet' && names.push(attr('name'))) });
   const sheets = Object.keys(parts).filter((k) => k.startsWith('xl/worksheets/')).sort(byNumber);
   if (sheets.length === 0) throw new FileTextError('This Excel file has no sheets inside.');
-  let rowsLeft = MAX_SHEET_ROWS;
+  let left = MAX_SHEET_ROWS;
   return sheets
     .map((k, i) => {
-      const rows: string[] = [];
-      for (const row of (parts[k] ?? '').matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) {
-        if (rowsLeft-- <= 0) break;
-        const cells = [...(row[1] ?? '').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)].map((c) => {
-          const attrs = c[1] ?? '';
-          const inner = c[2] ?? '';
-          if (/\bt="s"/.test(attrs)) return shared[Number(inner.match(/<v>([^<]*)<\/v>/)?.[1] ?? -1)] ?? '';
-          if (/\bt="inlineStr"/.test(attrs)) return decodeEntities(inner.replace(/<[^>]+>/g, ''));
-          return decodeEntities(inner.match(/<v>([^<]*)<\/v>/)?.[1] ?? '');
-        });
-        if (cells.some((c) => c.trim())) rows.push(cells.map((c) => c.trim()).join(' | '));
-      }
+      const rows = sheetRows(parts[k] ?? '', shared, left);
+      left = Math.max(0, left - rows.length);
       return [`Sheet: ${names[i] ?? `Sheet ${i + 1}`}`, ...rows].join('\n');
     })
     .join('\n\n');
 }
 
+const BREAKS = new Set(['br', 'p', 'div', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'tr']);
+
 function htmlText(s: string): string {
-  return decodeEntities(
-    s
-      .replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi, ' ')
-      .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr)\b[^>]*>/gi, '\n')
-      .replace(/<[^>]+>/g, ' '),
-  );
+  const out: string[] = [];
+  readMarkup(s, 'html', {
+    open: (n) => void out.push(n === 'br' ? '\n' : ' '),
+    text: (t) => void out.push(t),
+    close: (n) => void out.push(BREAKS.has(n) ? '\n' : ' '),
+  });
+  return out.join('');
 }
 
 async function pdfText(bytes: Uint8Array): Promise<string> {
@@ -163,8 +222,8 @@ export async function fileText(type: FileType, bytes: Uint8Array): Promise<strin
     case 'xlsx':
       return xlsxText(bytes);
     case 'html':
-      return htmlText(utf8(bytes));
+      return htmlText(utf8(bytes).slice(0, MAX_CHARS));
     default:
-      return utf8(bytes);
+      return utf8(bytes).slice(0, MAX_CHARS);
   }
 }

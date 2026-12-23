@@ -2,13 +2,14 @@
   "name": "flight-deck-backend",
   "version": "0.1.0",
   "private": true,
-  "description": "FlightDeck's API: sign-in for every seat and the super admin, and the Opportunity Radar's link to Open WebUI agents and the team's project memory. Runs on Render, data in Neon Postgres.",
+  "description": "FlightDeck's API: sign-in for every seat and the super admin, the delivery pipeline's agents with their two-way link to Jira, and the Opportunity Radar. Runs on Render, data in Neon Postgres.",
   "type": "module",
   "engines": {
     "node": ">=22.12"
   },
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "local": "tsx scripts/local.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -21,9 +22,15 @@
     "credentials:generate": "tsx src/cli/generateCredentials.ts",
     "user:password": "tsx src/cli/resetPassword.ts",
     "agents:sync": "node scripts/openwebui-sync.mjs",
-    "agents:check": "node scripts/openwebui-sync.mjs --check"
+    "agents:check": "node scripts/openwebui-sync.mjs --check",
+    "looks:sync": "tsx scripts/looks-sync.ts",
+    "looks:push": "tsx src/cli/looksPush.ts",
+    "jira:setup": "tsx src/cli/jiraSetup.ts",
+    "smoke": "tsx src/cli/check.ts smoke",
+    "load": "tsx src/cli/check.ts load"
   },
   "dependencies": {
+    "@aws-sdk/client-codecommit": "3.1196.0",
     "@fastify/cors": "11.4.3",
     "@fastify/helmet": "13.2.1",
     "@fastify/multipart": "10.1.10",
@@ -33,6 +40,8 @@
     "fastify": "5.12.10",
     "fflate": "0.8.4",
     "pg": "8.23.1",
+    "postcss": "8.5.35",
+    "sanitize-html": "2.19.0",
     "unpdf": "3.1.0",
     "zod": "4.6.7"
   },
@@ -41,6 +50,7 @@
     "@electric-sql/pglite-socket": "0.3.4",
     "@types/node": "22.20.8",
     "@types/pg": "8.23.1",
+    "@types/sanitize-html": "2.16.2",
     "@vitest/coverage-v8": "3.2.7",
     "tsx": "4.23.16",
     "typescript": "5.9.3",

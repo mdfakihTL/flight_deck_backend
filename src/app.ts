@@ -3,17 +3,23 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import { registerAdminRoutes } from './admin/routes.js';
-import type { ArchAgentClient } from './architecture/archAgentClient.js';
-import { registerArchitectureRoutes } from './architecture/routes.js';
 import { makeGuards } from './auth/guard.js';
 import { registerAuthRoutes } from './auth/routes.js';
 import type { Config } from './config.js';
 import type { Db } from './db/db.js';
 import { clientIpOf } from './http/clientIp.js';
 import { fail, HttpError, ok } from './http/envelope.js';
+import { createCodeCommitHome } from './delivery/codeCommitHome.js';
+import type { CodeHomes, CodeHost } from './delivery/codeHost.js';
+import { createGitHubHome } from './delivery/githubHome.js';
+import { createEngine, type Engine } from './delivery/engine.js';
+import type { Look } from './delivery/looks.js';
+import { allLooks } from './delivery/looksRepo.js';
+import { registerDeliveryRoutes } from './delivery/routes.js';
+import type { JiraClient } from './jira/jiraClient.js';
+import { registerJiraRoutes } from './jira/routes.js';
+import { createJiraSync, type JiraSync } from './jira/sync.js';
 import type { OpenWebUIClient } from './radar/openWebUI.js';
-import type { PoaAgent } from './poa/poaAgent.js';
-import { registerPoaRoutes } from './poa/poaRoutes.js';
 import type { ProjectMemoryClient } from './radar/projectMemory.js';
 import { registerAutomationRoutes } from './radar/automationRoutes.js';
 import { registerBoardRoutes } from './radar/boardRoutes.js';
@@ -22,15 +28,31 @@ import { registerRadarRoutes } from './radar/routes.js';
 import { registerRunRoutes } from './radar/runRoutes.js';
 import type { Fetch } from './radar/upstream.js';
 
+declare module 'fastify' {
+  interface FastifyInstance {
+    delivery: Engine;
+    jiraSync: JiraSync | null;
+  }
+}
+
 export interface AppDeps {
   config: Config;
   db: Db;
   openWebUI?: OpenWebUIClient;
   projectMemory?: ProjectMemoryClient;
-  /** POA's agent in Open WebUI, for requests raised from FlightDeck. */
-  poa?: PoaAgent;
-  /** The team's Architecture Agent; unset, its routes say it is not connected. */
-  archAgent?: ArchAgentClient;
+  /** Project memory with the delivery agents' own key; unset, they use the Radar's. */
+  deliveryMemory?: ProjectMemoryClient;
+  /** The Jira project shared with the delivery pipeline; unset, the pipeline runs in FlightDeck alone. */
+  jira?: JiraClient;
+  /** The repository the Coding agent reads; unset, made from the GITHUB_ settings if they are there. */
+  codeHost?: CodeHost;
+  codeHomes?: CodeHomes;
+  /** How TLE's applications look, for mockups; unset, read from the database and the folder in the settings. */
+  looks?: () => Promise<readonly Look[]>;
+  /** How the smoke and load tests reach a test site; tests stand in for it. */
+  fetchSite?: Fetch;
+  /** Test settings for the delivery engine and the Jira sync. */
+  delivery?: { retryDelayMs?: number; settleMs?: number };
   /** How the news automation fetches public feeds; tests stand in for them. */
   fetchNews?: Fetch;
   /** Fastify logger settings; false in tests. */
@@ -76,7 +98,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
   await app.register(rateLimit, {
     global: true,
-    max: 300,
+    max: config.ratePerMinute,
     timeWindow: '1 minute',
     keyGenerator: (req) => req.clientIp || req.ip,
     errorResponseBuilder: (_req, ctx) => ({ statusCode: ctx.statusCode, ...fail('rate_limited', `Too many requests. Try again in ${Math.ceil(ctx.ttl / 1000)} seconds.`) }),
@@ -120,9 +142,55 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     ...(deps.fetchNews ? { fetchNews: deps.fetchNews } : {}),
   });
   app.decorate('radarAutomations', automations);
-  registerPoaRoutes(app, { db, guards, ...(deps.poa ? { poa: deps.poa } : {}), ...(deps.now ? { now: deps.now } : {}) });
-  const architecture = registerArchitectureRoutes(app, { db, guards, ...(deps.archAgent ? { archAgent: deps.archAgent } : {}) });
-  app.decorate('architectureTurns', architecture);
+  const { engine, sync } = registerDelivery(app, deps, guards);
+  app.decorate('delivery', engine);
+  app.decorate('jiraSync', sync ?? null);
+  app.addHook('onClose', async () => {
+    await engine.stop();
+    await sync?.stop();
+  });
 
   return app;
+}
+
+/** The places for code this server is set up to reach. */
+const homesOf = (config: Config): CodeHomes => ({
+  ...(config.github ? { github: createGitHubHome(config.github) } : {}),
+  ...(config.codeCommit ? { aws: createCodeCommitHome(config.codeCommit) } : {}),
+});
+
+/** The delivery pipeline: its engine, its routes and, when Jira is set up, the link that keeps both in step. */
+function registerDelivery(app: FastifyInstance, deps: AppDeps, guards: ReturnType<typeof makeGuards>): { engine: Engine; sync: JiraSync | undefined } {
+  const { config, db, jira } = deps;
+  const memory = deps.deliveryMemory ?? deps.projectMemory;
+  const homes = deps.codeHomes ?? homesOf(config);
+  const usual = config.github?.usual;
+  const host = deps.codeHost ?? (usual ? homes.github?.open(usual.repo, usual.baseBranch) : undefined);
+  const looks = deps.looks ?? (() => allLooks(db, config.looksDir, (m) => app.log.warn(m)));
+  const engine = createEngine({
+    db,
+    looks,
+    log: app.log,
+    ...(deps.openWebUI ? { chat: deps.openWebUI } : {}),
+    ...(memory ? { memory } : {}),
+    ...(host ? { host } : {}),
+    homes,
+    checkTargets: config.checkTargets,
+    ...(deps.delivery?.retryDelayMs !== undefined ? { retryDelayMs: deps.delivery.retryDelayMs } : {}),
+  });
+  const urlOf = (id: string): string | null => (config.appUrl ? `${config.appUrl}/#/delivery/${id}` : null);
+  const sync = jira
+    ? createJiraSync({ db, jira, engine, log: app.log, urlOf, everySeconds: config.jira?.syncSeconds ?? 0, ...(deps.delivery?.settleMs !== undefined ? { settleMs: deps.delivery.settleMs } : {}) })
+    : undefined;
+  if (sync) engine.onChange(sync.nudge);
+  const jiraProblem = async (): Promise<{ text: string; since: string } | null> => {
+    const s = await sync?.state();
+    return s?.last_error ? { text: `The link to Jira has a problem: ${s.last_error}`, since: (s.last_error_at ?? new Date()).toISOString() } : null;
+  };
+  registerDeliveryRoutes(app, {
+    db, guards, engine, browse: jira ? jira.browse : null, checkTargets: config.checkTargets, jiraProblem,
+    ...(deps.openWebUI ? { chat: deps.openWebUI } : {}), ...(deps.fetchSite ? { fetchSite: deps.fetchSite } : {}), ...(deps.now ? { now: deps.now } : {}),
+  });
+  registerJiraRoutes(app, { db, guards, config, ...(jira ? { jira } : {}), ...(sync ? { sync } : {}) });
+  return { engine, sync };
 }

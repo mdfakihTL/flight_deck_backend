@@ -45,6 +45,12 @@ export async function findUserByUsername(db: Queryable, username: string): Promi
   return rows[0] ?? null;
 }
 
+/** An account somebody can sign in with, by its number. */
+export async function findPublicUser(db: Queryable, id: number): Promise<PublicUser | null> {
+  const { rows } = await db.query<UserRow>(`SELECT ${USER_COLUMNS} FROM users WHERE id = $1 AND active`, [id]);
+  return rows[0] ? toPublicUser(rows[0]) : null;
+}
+
 const WINDOW = "($3::bigint * interval '1 millisecond')";
 
 /**

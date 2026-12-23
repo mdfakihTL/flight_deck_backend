@@ -20,10 +20,30 @@ export interface ProjectMemoryConfig {
   projects: readonly string[];
 }
 
-/** The team's Architecture Agent (a separate app on Vercel), reached with FlightDeck's own client key. */
-export interface ArchAgentConfig {
+/** GitHub as a home for code. */
+export interface GitHubConfig {
+  token: string;
+  /** Who new repositories belong to. Unset: whoever the token belongs to. */
+  owner?: string;
+  /** The repository for work on what TLE already has. Unset: only projects FlightDeck made have one. */
+  usual?: { repo: string; baseBranch: string };
+}
+
+/** TLE's in-house AWS as a home for code. The login is AWS's own chain, so there is no key here. */
+export interface CodeCommitConfig {
+  region: string;
+}
+
+/** The Jira project the delivery pipeline shares with FlightDeck, reached as one Jira account. */
+export interface JiraConfig {
   base: string;
-  key: string;
+  email: string;
+  token: string;
+  projectKey: string;
+  /** What Jira's automation rule sends to say something changed. Unset: FlightDeck only looks on its own timer. */
+  webhookSecret?: string;
+  /** How often FlightDeck looks at Jira by itself. 0: only when told or asked. */
+  syncSeconds: number;
 }
 
 export interface Config {
@@ -53,10 +73,21 @@ export interface Config {
   radarCronToken?: string;
   /** The server's own public address (Render sets it), visited before the daily run so a free server stays awake. */
   publicUrl?: string;
-  /** POA's agent and its tool in Open WebUI (requests from FlightDeck go through them). Used when openWebUI is set. */
-  /** secret: signs each action for POA's tool; without it FlightDeck does not offer POA at all. */
-  poaAgent: { model: string; toolId: string; secret: string };
-  architectureAgent?: ArchAgentConfig;
+  /** Project memory with the delivery agents' own key, when they have one. Unset: they use the Radar's. */
+  deliveryMemory?: ProjectMemoryConfig;
+  jira?: JiraConfig;
+  /** JIRA_ settings still missing while others are set, for the start-up warning. */
+  jiraMissing: readonly string[];
+  /** The FlightDeck app's address, for links in Jira. */
+  appUrl?: string;
+  github?: GitHubConfig;
+  codeCommit?: CodeCommitConfig;
+  /** The test sites the smoke and load tests may call. Empty: neither runs from here. */
+  checkTargets: readonly string[];
+  /** Requests a minute from one address. */
+  ratePerMinute: number;
+  /** The folder with how TLE's applications look (npm run looks:sync). */
+  looksDir?: string;
 }
 
 export class ConfigError extends Error {
@@ -91,12 +122,23 @@ const EnvSchema = z.object({
   PROJECT_MEMORY_URL: optionalText,
   PROJECT_MEMORY_KEY: optionalText,
   PROJECT_MEMORY_PROJECTS: z.string().trim().default('alumni'),
-  POA_OPENWEBUI_MODEL: z.string().trim().regex(/^[A-Za-z0-9._:-]{1,80}$/, 'POA_OPENWEBUI_MODEL must be an Open WebUI model id, eg delulu-poa').default('delulu-poa'),
-  POA_ACTION_SECRET: z.string().trim().refine((v) => v === '' || v.length >= 32, 'POA_ACTION_SECRET must be at least 32 characters (eg openssl rand -hex 32).').default(''),
-  POA_OPENWEBUI_TOOL: z.string().trim().regex(/^[A-Za-z0-9_]{1,80}$/, 'POA_OPENWEBUI_TOOL must be an Open WebUI tool id, eg delulu_poa').default('delulu_poa'),
-  ARCH_AGENT_URL: optionalText,
-  ARCH_AGENT_KEY: optionalText,
+  PROJECT_MEMORY_DELIVERY_KEY: optionalText,
+  JIRA_BASE_URL: optionalText,
+  JIRA_EMAIL: optionalText,
+  JIRA_API_TOKEN: optionalText,
+  JIRA_PROJECT_KEY: z.string().trim().regex(/^[A-Z][A-Z0-9]{1,9}$/, 'must be the key of a Jira project, eg FDT. A key with a number, eg TEAML-3, is one item, or a project in Atlassian Home, which cannot hold work items.').default('FDT'),
+  JIRA_WEBHOOK_SECRET: z.string().trim().refine((v) => v === '' || v.length >= 32, 'JIRA_WEBHOOK_SECRET must be at least 32 characters (eg openssl rand -hex 32).').default(''),
+  JIRA_SYNC_SECONDS: z.coerce.number().int().min(0).max(3_600).optional(),
+  APP_URL: optionalText,
   RENDER_EXTERNAL_URL: optionalText,
+  GITHUB_REPO: z.string().trim().regex(/^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})?$/, 'GITHUB_REPO must be owner/name, eg teamlease/alumni.').default(''),
+  GITHUB_TOKEN: optionalText,
+  GITHUB_OWNER: z.string().trim().regex(/^([A-Za-z0-9-]{1,39})?$/, 'must be a GitHub account or organisation, eg teamlease').default(''),
+  GITHUB_BASE_BRANCH: z.string().trim().regex(/^[A-Za-z0-9._/-]{1,100}$/).default('main'),
+  CODECOMMIT_REGION: z.enum(['', 'ap-south-1', 'ap-south-2'], 'TLE keeps its code in India: ap-south-1 (Mumbai) or ap-south-2 (Hyderabad).').default(''),
+  CHECK_TARGETS: optionalText,
+  APP_LOOKS_DIR: z.string().trim().min(1).default('looks.local'),
+  RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(30).max(100_000).default(300),
   RADAR_CRON_TOKEN: z.string().trim().refine((v) => v === '' || v.length >= 32, 'RADAR_CRON_TOKEN must be at least 32 characters (eg openssl rand -hex 32).').default(''),
 });
 
@@ -134,15 +176,47 @@ function openWebUIOf(e: Env): OpenWebUIConfig | undefined {
   return { base: e.OPENWEBUI_BASE_URL.replace(/\/+$/, ''), key: e.OPENWEBUI_API_KEY };
 }
 
-function archAgentOf(e: Env): ArchAgentConfig | undefined {
-  // render.yaml always sets the URL; the key is set by hand. Until it is, the screen says "not connected"
-  // instead of the whole API refusing to start.
-  if (!e.ARCH_AGENT_URL || !e.ARCH_AGENT_KEY) return undefined;
-  // http only for the agent running on this laptop (uvicorn on :8000), never in production.
-  const local = e.NODE_ENV !== 'production' && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(e.ARCH_AGENT_URL);
-  if (!isHttps(e.ARCH_AGENT_URL) && !local) throw new ConfigError('ARCH_AGENT_URL must be an https:// address, eg https://architecture-agent.vercel.app.');
-  return { base: e.ARCH_AGENT_URL.replace(/\/+$/, ''), key: e.ARCH_AGENT_KEY };
+function githubOf(e: Env): GitHubConfig | undefined {
+  if (!e.GITHUB_TOKEN) {
+    if (e.GITHUB_REPO || e.GITHUB_OWNER) throw new ConfigError('GITHUB_TOKEN is missing while GITHUB_REPO or GITHUB_OWNER is set.');
+    return undefined;
+  }
+  return { token: e.GITHUB_TOKEN, ...(e.GITHUB_OWNER ? { owner: e.GITHUB_OWNER } : {}), ...(e.GITHUB_REPO ? { usual: { repo: e.GITHUB_REPO, baseBranch: e.GITHUB_BASE_BRANCH } } : {}) };
 }
+
+/** Test sites only: https, or this computer itself while developing. */
+function checkTargetsOf(e: Env): string[] {
+  return e.CHECK_TARGETS.split(',').map((s) => s.trim()).filter(Boolean).map((s) => {
+    const url = URL.parse(s);
+    const here = url?.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname) && e.NODE_ENV !== 'production';
+    if (!url || !(url.protocol === 'https:' || here) || url.username || url.pathname !== '/' || url.search) throw new ConfigError(`CHECK_TARGETS: "${s}" must be a test site's address only, eg https://uat.example.com.`);
+    return url.origin;
+  });
+}
+
+const JIRA_NEEDS = ['JIRA_BASE_URL', 'JIRA_EMAIL', 'JIRA_API_TOKEN'] as const;
+
+/** Nothing until all three are set, so a half-filled form shows "not connected" instead of stopping the whole API. */
+function jiraOf(e: Env): { jira?: JiraConfig; jiraMissing: string[] } {
+  const missing = JIRA_NEEDS.filter((k) => !e[k]);
+  if (missing.length) return { jiraMissing: missing.length === JIRA_NEEDS.length ? [] : [...missing] };
+  if (!isHttps(e.JIRA_BASE_URL)) throw new ConfigError('JIRA_BASE_URL must be an https:// address, eg https://your-team.atlassian.net.');
+  return {
+    jiraMissing: [],
+    jira: {
+      base: new URL(e.JIRA_BASE_URL).origin,
+      email: e.JIRA_EMAIL,
+      token: e.JIRA_API_TOKEN,
+      projectKey: e.JIRA_PROJECT_KEY,
+      ...(e.JIRA_WEBHOOK_SECRET ? { webhookSecret: e.JIRA_WEBHOOK_SECRET } : {}),
+      // A laptop must not race the live server over the same project: there it syncs only when asked.
+      syncSeconds: e.JIRA_SYNC_SECONDS ?? (e.NODE_ENV === 'production' ? 60 : 0),
+    },
+  };
+}
+
+/** The app's own address for links in Jira: APP_URL, or the first https:// address allowed to call the API. */
+const appUrlOf = (e: Env, origins: readonly string[]): string | undefined => (isHttps(e.APP_URL) ? new URL(e.APP_URL).origin : origins.find(isHttps));
 
 function projectMemoryOf(e: Env): ProjectMemoryConfig | undefined {
   if (!e.PROJECT_MEMORY_URL && !e.PROJECT_MEMORY_KEY) return undefined;
@@ -169,7 +243,9 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   const e = parsed.data;
   const openWebUI = openWebUIOf(e);
   const projectMemory = projectMemoryOf(e);
-  const architectureAgent = archAgentOf(e);
+  const corsOrigins = parseOrigins(e.CORS_ORIGINS);
+  const appUrl = appUrlOf(e, corsOrigins);
+  const github = githubOf(e);
   return {
     env: e.NODE_ENV,
     port: e.PORT,
@@ -178,7 +254,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     ...(e.CLIENT_IP_HEADER ? { clientIpHeader: e.CLIENT_IP_HEADER } : {}),
     databaseUrl: e.DATABASE_URL,
     poolMax: e.DATABASE_POOL_MAX,
-    corsOrigins: parseOrigins(e.CORS_ORIGINS),
+    corsOrigins,
     sessionTtlMs: e.SESSION_TTL_HOURS * HOUR_MS,
     loginMaxFailures: e.LOGIN_MAX_FAILURES,
     loginFailureWindowMs: e.LOGIN_FAILURE_WINDOW_MINUTES * MINUTE_MS,
@@ -190,8 +266,14 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     ...(projectMemory ? { projectMemory } : {}),
     ...(e.RADAR_CRON_TOKEN ? { radarCronToken: e.RADAR_CRON_TOKEN } : {}),
     ...(isHttps(e.RENDER_EXTERNAL_URL) ? { publicUrl: e.RENDER_EXTERNAL_URL.replace(/\/+$/, '') } : {}),
-    poaAgent: { model: e.POA_OPENWEBUI_MODEL, toolId: e.POA_OPENWEBUI_TOOL, secret: e.POA_ACTION_SECRET },
-    ...(architectureAgent ? { architectureAgent } : {}),
+    ...(projectMemory && e.PROJECT_MEMORY_DELIVERY_KEY ? { deliveryMemory: { ...projectMemory, key: e.PROJECT_MEMORY_DELIVERY_KEY } } : {}),
+    ...jiraOf(e),
+    ...(appUrl ? { appUrl } : {}),
+    ...(github ? { github } : {}),
+    ...(e.CODECOMMIT_REGION ? { codeCommit: { region: e.CODECOMMIT_REGION } } : {}),
+    checkTargets: checkTargetsOf(e),
+    ratePerMinute: e.RATE_LIMIT_PER_MINUTE,
+    looksDir: e.APP_LOOKS_DIR,
   };
 }
 

@@ -1,0 +1,154 @@
+import { isTimeout, readCapped, UpstreamError, type Fetch } from '../radar/upstream.js';
+import { asText, assertFree, assertOurs, MAX_FILE_BYTES, nameTaken, readable, type CodeHome, type CodeHost, type MadeRepository, type NewRepository } from './codeHost.js';
+
+/** GitHub as a home for code, through its API. A change arrives as a branch and a draft pull request. */
+
+export interface GitHubAccount {
+  token: string;
+  /** Who new repositories belong to. Unset: whoever the token belongs to. */
+  owner?: string;
+}
+
+const TIMEOUT_MS = 20_000;
+const MAX_BYTES = 12_000_000;
+/** GitHub answers before the first commit of a new repository can be read. */
+const FIRST_COMMIT_TRIES = 8;
+const FIRST_COMMIT_WAIT_MS = 750;
+/** Git's mode for a symbolic link. */
+const LINK = '120000';
+
+type Obj = Record<string, unknown>;
+const obj = (v: unknown): Obj => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Obj) : {});
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+const pathIn = (p: string): string => p.split('/').map(encodeURIComponent).join('/');
+const pause = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+
+const reason = (status: number, body: unknown): string => {
+  if (status === 401) return 'GitHub refused FlightDeck’s token: it is wrong or has run out. Check GITHUB_TOKEN on the server, then start it again.';
+  if (status === 403) return 'FlightDeck’s GitHub token may not do this. It needs read and write on contents and pull requests, and on administration to make repositories.';
+  if (status === 404) return 'GitHub does not show this repository, branch or file to FlightDeck’s token.';
+  return `GitHub answered with an error (HTTP ${status})${str(obj(body).message) ? `: ${str(obj(body).message).slice(0, 200)}` : '.'}`;
+};
+
+type Call = (method: string, path: string, json?: unknown) => Promise<unknown>;
+
+function caller(token: string, fetchImpl: Fetch): Call {
+  return async (method, path, json) => {
+    let res: Response;
+    try {
+      res = await fetchImpl(`https://api.github.com${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'flightdeck', ...(json !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+        ...(json !== undefined ? { body: JSON.stringify(json) } : {}),
+        redirect: 'error',
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+    } catch (e) {
+      throw new UpstreamError('github', isTimeout(e) ? 'GitHub took too long to answer.' : 'GitHub could not be reached.');
+    }
+    const text = await readCapped(res, MAX_BYTES);
+    if (text === null) throw new UpstreamError('github', 'GitHub’s answer was too long.');
+    let body: unknown = null;
+    try {
+      body = text ? JSON.parse(text) : null;
+    } catch {
+      body = null;
+    }
+    if (!res.ok) throw new UpstreamError('github', reason(res.status, body), res.status);
+    return body;
+  };
+}
+
+const orNull = async (work: Promise<unknown>): Promise<unknown> =>
+  work.catch((e: unknown) => {
+    if (e instanceof UpstreamError && e.status === 404) return null;
+    throw e;
+  });
+
+export function createGitHubHost(cfg: { repo: string; token: string; baseBranch: string }, fetchImpl: Fetch = fetch): CodeHost {
+  const api = caller(cfg.token, fetchImpl);
+  const call: Call = (method, path, json) => api(method, `/repos/${cfg.repo}${path}`, json);
+  // An empty repository answers 409 where a missing branch answers 404: neither has a commit.
+  const headOf = async (branch: string): Promise<string | null> => str(obj(obj(await orNull(call('GET', `/git/ref/heads/${pathIn(branch)}`))).object).sha) || null;
+  const at = (path: string, commit: string): Promise<unknown> => orNull(call('GET', `/contents/${pathIn(path)}?ref=${commit}`));
+
+  return {
+    home: 'github',
+    repo: cfg.repo,
+    async tree() {
+      const commit = await headOf(cfg.baseBranch);
+      if (!commit) throw new UpstreamError('github', `There is no branch “${cfg.baseBranch}” in the repository.`, 404);
+      const t = obj(await call('GET', `/git/trees/${commit}?recursive=1`));
+      const blobs = arr(t.tree).map(obj).filter((x) => x.type === 'blob' && str(x.path));
+      // A link could point at a file that stays closed, so it is taken but never read.
+      return { commit, taken: blobs.map((x) => str(x.path)), paths: readable(blobs.filter((x) => x.mode !== LINK).map((x) => str(x.path))) };
+    },
+    async read(path, commit) {
+      if (readable([path]).length === 0) return null;
+      const f = obj(await at(path, commit));
+      return f.type !== 'file' || Number(f.size) > MAX_FILE_BYTES ? null : asText(path, Buffer.from(str(f.content), 'base64'));
+    },
+    async propose(p) {
+      if (p.branch === cfg.baseBranch) throw new UpstreamError('github', 'FlightDeck never writes to the base branch.', 400);
+      const there = await headOf(p.branch);
+      if (there) assertOurs(str(obj(await call('GET', `/git/commits/${there}`)).message), p);
+      await assertFree(p.files, async (path) => (await at(path, p.commit)) !== null);
+      const parent = there ?? p.commit;
+      const tree = str(obj(await call('POST', '/git/trees', { base_tree: parent, tree: p.files.map((f) => ({ path: f.path, mode: '100644', type: 'blob', content: f.content })) })).sha);
+      const commit = str(obj(await call('POST', '/git/commits', { message: p.message, tree, parents: [parent] })).sha);
+      if (there) await call('PATCH', `/git/refs/heads/${pathIn(p.branch)}`, { sha: commit, force: false });
+      else await call('POST', '/git/refs', { ref: `refs/heads/${p.branch}`, sha: commit });
+      const owner = cfg.repo.split('/')[0] ?? '';
+      const open = obj(arr(await call('GET', `/pulls?state=open&head=${encodeURIComponent(`${owner}:${p.branch}`)}`))[0]);
+      if (str(open.html_url)) return str(open.html_url);
+      const ask = (draft: boolean): Promise<unknown> => call('POST', '/pulls', { title: `${draft ? '' : 'Draft: '}${p.title}`.slice(0, 200), head: p.branch, base: cfg.baseBranch, body: p.body, draft });
+      // A private repository on GitHub's free plan takes no drafts: there the title says it.
+      const made = await ask(true).catch((e: unknown) => {
+        if (e instanceof UpstreamError && e.status === 422) return ask(false);
+        throw e;
+      });
+      return str(obj(made).html_url);
+    },
+  };
+}
+
+export function createGitHubHome(cfg: GitHubAccount, fetchImpl: Fetch = fetch, waitMs = FIRST_COMMIT_WAIT_MS): CodeHome {
+  const api = caller(cfg.token, fetchImpl);
+  const open = (repo: string, baseBranch: string): CodeHost => createGitHubHost({ repo, token: cfg.token, baseBranch }, fetchImpl);
+
+  /** 422 says the name is taken. By us, for this request, just before something broke? Then that is the one. */
+  async function known(owner: string, r: NewRepository): Promise<Obj> {
+    const there = obj(await orNull(api('GET', `/repos/${owner}/${r.name}`)));
+    if (str(there.description).endsWith(`(${r.mark})`) && there.private === true) return there;
+    throw nameTaken(r.name, `under ${owner} on GitHub`);
+  }
+
+  return {
+    id: 'github',
+    open,
+    async make(r): Promise<MadeRepository> {
+      const me = str(obj(await api('GET', '/user')).login);
+      const owner = cfg.owner ?? me;
+      const path = owner.toLowerCase() === me.toLowerCase() ? '/user/repos' : `/orgs/${owner}/repos`;
+      const about = `${r.about.replace(/\s+/g, ' ').slice(0, 250)} (${r.mark})`;
+      const made = obj(
+        await api('POST', path, { name: r.name, description: about, private: true, auto_init: true }).catch((e: unknown) => {
+          if (e instanceof UpstreamError && e.status === 422) return known(owner, r);
+          throw e;
+        }),
+      );
+      const repo = str(made.full_name);
+      const baseBranch = str(made.default_branch) || 'main';
+      if (!repo) throw new UpstreamError('github', 'GitHub made no repository and did not say why.');
+      for (let n = 1; ; n += 1) {
+        const ready = await open(repo, baseBranch).tree().then(() => true, (e: unknown) => {
+          if (n < FIRST_COMMIT_TRIES && e instanceof UpstreamError && (e.status === 404 || e.status === 409)) return false;
+          throw e;
+        });
+        if (ready) return { repo, url: str(made.html_url), baseBranch };
+        await pause(waitMs);
+      }
+    },
+  };
+}

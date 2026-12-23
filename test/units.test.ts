@@ -39,16 +39,24 @@ describe('settings', () => {
     expect(() => loadConfig({ ...BASE, CLIENT_IP_HEADER: 'bad header!' })).toThrow(/header name/);
   });
 
-  it('reads the Architecture Agent: https, or http on this laptop outside production', () => {
-    expect(loadConfig(BASE).architectureAgent).toBeUndefined();
-    expect(loadConfig({ ...BASE, ARCH_AGENT_URL: 'https://architecture-agent.vercel.app/', ARCH_AGENT_KEY: 'k' }).architectureAgent).toEqual({ base: 'https://architecture-agent.vercel.app', key: 'k' });
-    expect(loadConfig({ ...BASE, ARCH_AGENT_URL: 'http://localhost:8000', ARCH_AGENT_KEY: 'k' }).architectureAgent?.base).toBe('http://localhost:8000');
-    expect(() => loadConfig({ ...BASE, NODE_ENV: 'production', ARCH_AGENT_URL: 'http://localhost:8000', ARCH_AGENT_KEY: 'k' })).toThrow(/https/);
-    expect(() => loadConfig({ ...BASE, ARCH_AGENT_URL: 'http://agent.example', ARCH_AGENT_KEY: 'k' })).toThrow(/https/);
-    // render.yaml always sets the URL: without the key the API still starts, with the agent "not connected".
-    expect(loadConfig({ ...BASE, ARCH_AGENT_URL: 'https://architecture-agent.vercel.app' }).architectureAgent).toBeUndefined();
-    expect(loadConfig({ ...BASE, ARCH_AGENT_URL: 'https://architecture-agent.vercel.app', ARCH_AGENT_KEY: '' }).architectureAgent).toBeUndefined();
-    expect(loadConfig({ ...BASE, ARCH_AGENT_KEY: 'k' }).architectureAgent).toBeUndefined();
+  it('reads Jira once all three settings are there, and says which are missing', () => {
+    expect(loadConfig(BASE)).toMatchObject({ jiraMissing: [] });
+    expect(loadConfig(BASE).jira).toBeUndefined();
+    const some = loadConfig({ ...BASE, JIRA_BASE_URL: 'https://team.atlassian.net', JIRA_EMAIL: 'a@b.example' });
+    expect(some.jira).toBeUndefined();
+    expect(some.jiraMissing).toEqual(['JIRA_API_TOKEN']);
+    const full = { ...BASE, JIRA_BASE_URL: 'https://team.atlassian.net/jira', JIRA_EMAIL: 'a@b.example', JIRA_API_TOKEN: 't' };
+    expect(loadConfig(full).jira).toEqual({ base: 'https://team.atlassian.net', email: 'a@b.example', token: 't', projectKey: 'FDT', syncSeconds: 0 });
+    expect(loadConfig({ ...full, NODE_ENV: 'production' }).jira?.syncSeconds).toBe(60);
+    expect(() => loadConfig({ ...full, JIRA_BASE_URL: 'http://team.atlassian.net' })).toThrow(/https/);
+    expect(() => loadConfig({ ...full, JIRA_PROJECT_KEY: 'fdt!' })).toThrow(/key of a Jira project/);
+    expect(() => loadConfig({ ...full, JIRA_WEBHOOK_SECRET: 'short' })).toThrow(/32 characters/);
+  });
+
+  it('links to the app from APP_URL, or the first https origin', () => {
+    expect(loadConfig({ ...BASE, CORS_ORIGINS: 'http://localhost:5180,https://fd.example' }).appUrl).toBe('https://fd.example');
+    expect(loadConfig({ ...BASE, APP_URL: 'https://app.example/x', CORS_ORIGINS: 'https://fd.example' }).appUrl).toBe('https://app.example');
+    expect(loadConfig(BASE).appUrl).toBeUndefined();
   });
 
   it('takes exact browser origins only', () => {
@@ -281,6 +289,21 @@ describe('the Open WebUI client', () => {
     await client.listModels();
     ids = ['other', 'm'];
     await expect(client.chat('m', 'p')).rejects.toThrow(/the AI model it runs on is not available/);
+  });
+
+  it('puts a streamed answer together, and never passes off half of one as whole', async () => {
+    const piece = (content: string): string => `data: ${JSON.stringify({ choices: [{ delta: { content, role: 'assistant' } }] })}\n\n`;
+    const streamed = (body: string): Response => new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
+    let sent: unknown;
+    const as = (body: string) => createOpenWebUIClient(cfg, async (_url, init) => {
+      sent = JSON.parse(String(init?.body));
+      return streamed(body);
+    });
+    expect(await as(`${piece('Hel')}${piece('lo.')}data: [DONE]\n\n`).chat('m', 'p', { stream: true })).toBe('Hello.');
+    expect(sent).toMatchObject({ stream: true });
+    await expect(as(piece('Hel')).chat('m', 'p', { stream: true })).rejects.toMatchObject({ message: expect.stringMatching(/broke off/), status: 502 });
+    await expect(as(`${piece('Hel')}data: {"error":{"message":"quota"}}\n\ndata: [DONE]\n\n`).chat('m', 'p', { stream: true })).rejects.toThrow(/broke off/);
+    await expect(as('data: [DONE]\n\n').chat('m', 'p', { stream: true })).rejects.toThrow(/not with a chat reply/);
   });
 
   it('words failures for the person on the page', async () => {

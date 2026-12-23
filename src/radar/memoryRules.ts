@@ -202,6 +202,32 @@ export function readFreshness(rpc: unknown): Freshness | null {
   };
 }
 
+/** Whether the graph holds this project: it answers for any name, with no repositories for one it does not know. */
+export function readIndexed(rpc: unknown): boolean {
+  const f = parse(resultText(rpc) ?? '') as { repos?: unknown } | null;
+  return Array.isArray(f?.repos) && f.repos.length > 0;
+}
+
+const isEmpty = (v: unknown): boolean => v === null || v === '' || v === 'None' || (Array.isArray(v) && v.length === 0) || (typeof v === 'object' && v !== null && Object.keys(v).length === 0);
+/** What tells an agent nothing: the graph's own bookkeeping. */
+const NOISE = new Set(['rank', 'schema_hash', 'card_status', 'commit_sha', 'retired', 'position', 'env']);
+function slim(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(slim).filter((x) => !isEmpty(x));
+  if (typeof v !== 'object' || v === null) return v;
+  return Object.fromEntries(Object.entries(v).filter(([k]) => !NOISE.has(k)).map(([k, x]) => [k, slim(x)] as const).filter(([, x]) => !isEmpty(x)));
+}
+
+/** An exact look-up's result as short JSON; empty when it found nothing. */
+export function readLookUp(rpc: unknown): string {
+  const text = resultText(rpc);
+  if (text === null) return '';
+  const got = parse(text) as { result?: unknown; graph?: { current?: unknown } } | null;
+  if (got === null || !('result' in got)) return text;
+  const result = slim(got.result);
+  if (isEmpty(result)) return '';
+  return `${got.graph?.current === false ? '(graph behind the code: newer work may be missing) ' : ''}${JSON.stringify(result)}`;
+}
+
 const VERDICT_RANK: Readonly<Record<string, number>> = { exists: 3, partial: 2, missing: 1 };
 
 /** Caution lines the agent reads with each project's answer, as the guide asks: rely on checked, verify the rest. */

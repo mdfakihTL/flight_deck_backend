@@ -158,7 +158,7 @@ describe('scheduled runs, end to end', () => {
   const today = istDay(Date.now());
   const tomorrow = istDay(Date.now() + 24 * HOUR);
   const openWebUI: OpenWebUIClient = { listModels: async () => [], chat: async () => ((asked += 1), '{"cards":[]}') };
-  const projectMemory: ProjectMemoryClient = { projects: ['alumni'], ask: async () => ({ text: 'No booking.', verdict: 'partial', confidence: 'unconfirmed', current: true }), freshness: async () => ({ current: true }) };
+  const projectMemory: ProjectMemoryClient = { projects: ['alumni'], ask: async () => ({ text: 'No booking.', verdict: 'partial', confidence: 'unconfirmed', current: true }), freshness: async () => ({ current: true }), lookUp: async () => '', knows: async () => false };
   const tick = async () => (await call<{ started: string[]; enabled: string[]; nextRunAt: string }>(app, 'POST', '/api/radar/automations/tick', { token: CRON })).body.data;
   const set = (on: boolean) => db.query("UPDATE radar_automations SET tested_at = now(), enabled = $1 WHERE id = 'inside_cards'", [on]);
 
@@ -232,7 +232,7 @@ describe('a pause while the morning’s runs are going', () => {
         throw new Error('feed down');
       },
       openWebUI: { listModels: async () => [], chat: async () => (asked.push('builder'), '{"cards":[]}') },
-      projectMemory: { projects: ['alumni'], ask: async () => (asked.push('memory'), { text: 'x', verdict: 'partial', confidence: 'unconfirmed', current: true }), freshness: async () => ({ current: true }) },
+      projectMemory: { projects: ['alumni'], ask: async () => (asked.push('memory'), { text: 'x', verdict: 'partial', confidence: 'unconfirmed', current: true }), freshness: async () => ({ current: true }), lookUp: async () => '', knows: async () => false },
     });
     await db.query("UPDATE radar_automations SET tested_at = now(), enabled = TRUE WHERE id IN ('news_signals', 'inside_cards')");
     expect(await app.radarAutomations.runDue()).toEqual(['news_signals', 'inside_cards']);
@@ -265,7 +265,7 @@ describe('someone testing an automation as 7:00 comes', () => {
           if (asked === 1) await held;
           return { text: 'x', verdict: 'partial', confidence: 'unconfirmed', current: true };
         },
-        freshness: async () => ({ current: true }),
+        freshness: async () => ({ current: true }), lookUp: async () => '', knows: async () => false,
       },
     });
     const boss = await login(app, 'superadmin', PW);

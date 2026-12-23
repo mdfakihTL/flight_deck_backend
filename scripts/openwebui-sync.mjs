@@ -1,7 +1,8 @@
-// Creates or updates FlightDeck's Radar agents in Open WebUI from src/radar/radarAgents.json,
-// then asks each one a short question to prove it answers.
-//   npm run agents:sync     create or update, then check
-//   npm run agents:check    check only
+// Creates or updates FlightDeck's own agents in Open WebUI: the Radar's (src/radar/radarAgents.json) and the
+// delivery pipeline's (src/delivery/deliveryAgents.json). Then asks each one a short question to prove it answers.
+//   npm run agents:sync                      create or update, then check
+//   npm run agents:sync -- --only delivery   one group (radar or delivery)
+//   npm run agents:check                     check only
 // Reads OPENWEBUI_BASE_URL and OPENWEBUI_API_KEY from .env (or the environment). Never prints the key.
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -9,6 +10,10 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TIMEOUT_MS = 60_000;
+const GROUPS = {
+  radar: { file: 'src/radar/radarAgents.json', test: 'TEST. Job: say in one sentence what you do for the Opportunity Radar.' },
+  delivery: { file: 'src/delivery/deliveryAgents.json', test: 'TEST. Say in one plain sentence what you do in FlightDeck. No JSON.' },
+};
 
 function loadEnv() {
   const file = join(root, '.env');
@@ -48,10 +53,14 @@ async function call(env, method, path, body) {
   return { status: res.status, ok: res.ok, json, text: text.slice(0, 300) };
 }
 
+/** Open WebUI's own tools stay off. FlightDeck gives the delivery agents theirs with each job (src/delivery/tools/). */
 const NO_TOOLS = {
   vision: false, file_upload: false, file_context: false, web_search: false, image_generation: false,
   code_interpreter: false, terminal: false, memory: false, builtin_tools: false, citations: false, status_updates: false,
 };
+
+/** The Radar's agents: the shared rules first, then the job. The delivery agents: who it is and what it does first, the house rules last. */
+const systemFor = (spec, agent) => (agent.job.startsWith('You are {name}') ? `${agent.job.replace('{name}', agent.name)}\n\n${rulesFor(spec, agent)}` : `${rulesFor(spec, agent)}\n\n${agent.job}`);
 
 /** The shared rules, with an agent's own reply format (eg JSON) in place of the plain-text one when it has one. */
 function rulesFor(spec, agent) {
@@ -73,7 +82,7 @@ function formFor(spec, agent) {
       capabilities: NO_TOOLS,
       tags: [{ name: 'flightdeck' }],
     },
-    params: { system: `${rulesFor(spec, agent)}\n\n${agent.job}`, temperature: agent.temperature },
+    params: { system: systemFor(spec, agent), temperature: agent.temperature },
     // No grants: private to the owner of this API key.
     access_grants: [],
     is_active: true,
@@ -91,31 +100,39 @@ async function upsert(env, spec, agent) {
   console.log(`  ${verb}  ${agent.id}  (${agent.baseModel})`);
 }
 
-async function check(env, agent) {
+async function check(env, agent, question) {
   const r = await call(env, 'POST', '/api/chat/completions', {
     model: agent.id,
     stream: false,
-    messages: [{ role: 'user', content: 'TEST. Job: say in one sentence what you do for the Opportunity Radar.' }],
+    messages: [{ role: 'user', content: question }],
   });
   const reply = r.json?.choices?.[0]?.message?.content;
   if (!r.ok || typeof reply !== 'string') throw new Error(`${agent.id}: no answer, HTTP ${r.status}: ${r.text}`);
   console.log(`  answers  ${agent.id}: ${reply.replace(/\s+/g, ' ').trim().slice(0, 160)}`);
 }
 
+function groupsAsked() {
+  const at = process.argv.indexOf('--only');
+  if (at < 0) return Object.values(GROUPS);
+  const name = process.argv[at + 1];
+  if (!Object.hasOwn(GROUPS, name ?? '')) throw new Error('--only takes radar or delivery.');
+  return [GROUPS[name]];
+}
+
 async function main() {
   const env = loadEnv();
-  const spec = JSON.parse(readFileSync(join(root, 'src/radar/radarAgents.json'), 'utf8'));
+  const groups = groupsAsked().map((g) => ({ ...g, spec: JSON.parse(readFileSync(join(root, g.file), 'utf8')) }));
   const onlyCheck = process.argv.includes('--check');
   console.log(`Open WebUI: ${new URL(env.base).host}`);
   if (!onlyCheck) {
     console.log('Creating or updating agents:');
-    for (const agent of spec.agents) await upsert(env, spec, agent);
+    for (const { spec } of groups) for (const agent of spec.agents) await upsert(env, spec, agent);
     // Open WebUI caches its model list; a new agent answers chats only after a refresh.
     await call(env, 'GET', '/api/models?refresh=true');
   }
   console.log('Checking each agent answers:');
-  for (const agent of spec.agents) await check(env, agent);
-  console.log('All Radar agents are ready.');
+  await Promise.all(groups.flatMap(({ spec, test }) => spec.agents.map((agent) => check(env, agent, test))));
+  console.log('All agents are ready.');
 }
 
 main().catch((e) => {

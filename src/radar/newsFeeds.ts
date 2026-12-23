@@ -1,4 +1,4 @@
-import { decodeEntities } from './fileText.js';
+import { decodeEntities } from './markup.js';
 import { readCapped, type Fetch } from './upstream.js';
 
 /**

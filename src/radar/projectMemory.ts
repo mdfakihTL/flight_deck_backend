@@ -4,8 +4,11 @@ import {
   freshnessCall,
   MEMORY_MAX_UPSTREAM,
   readFreshness,
+  readIndexed,
+  readLookUp,
   readMemoryAnswer,
   readRpc,
+  toolCall,
   type Freshness,
   type McpToolCall,
   type MemoryAnswer,
@@ -21,10 +24,15 @@ export interface ProjectMemoryClient {
   readonly projects: readonly string[];
   ask(project: string, question: string, task: string): Promise<MemoryAnswer>;
   freshness(project: string, task: string): Promise<Freshness>;
+  /** One exact look-up in the code graph (a table, a route, a name), without AI. Empty when it finds nothing. */
+  lookUp(project: string, tool: string, q: string, task: string): Promise<string>;
+  /** Whether the graph has this project at all. */
+  knows(project: string, task: string): Promise<boolean>;
 }
 
 const ASK_TIMEOUT_MS = 45_000;
 const FRESHNESS_TIMEOUT_MS = 15_000;
+const LOOKUP_TIMEOUT_MS = 20_000;
 
 export function createProjectMemoryClient(cfg: ProjectMemoryConfig, fetchImpl: Fetch = fetch): ProjectMemoryClient {
   async function rpc(project: string, body: McpToolCall, timeoutMs: number): Promise<unknown> {
@@ -63,6 +71,12 @@ export function createProjectMemoryClient(cfg: ProjectMemoryConfig, fetchImpl: F
       const f = readFreshness(await rpc(project, freshnessCall(project, task), FRESHNESS_TIMEOUT_MS));
       if (!f) throw new UpstreamError('project_memory', 'Project memory did not say whether it is up to date.');
       return f;
+    },
+    async lookUp(project, tool, q, task) {
+      return readLookUp(await rpc(project, toolCall(tool, { q, question: `Look up: ${q}`, task, project }), LOOKUP_TIMEOUT_MS));
+    },
+    async knows(project, task) {
+      return readIndexed(await rpc(project, freshnessCall(project, task), FRESHNESS_TIMEOUT_MS));
     },
   };
 }

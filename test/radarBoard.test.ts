@@ -55,7 +55,7 @@ function fakeMemory(seen: Seen, answers: Record<string, MemoryAnswer | Error>, g
       if (!a || a instanceof Error) throw a ?? new Error('no such project');
       return a;
     },
-    freshness: async () => ({ current: true }),
+    freshness: async () => ({ current: true }), lookUp: async () => '', knows: async () => false,
   };
 }
 

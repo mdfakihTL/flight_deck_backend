@@ -15,7 +15,7 @@ import { SEAT_ACCOUNTS } from '../src/users/seats.js';
 import { countUsers, findUserByUsername, listAccounts, setPassword } from '../src/users/usersRepo.js';
 import { pgliteDb, testDb } from './helpers.js';
 
-const ALL_MIGRATIONS = ['001_init.sql', '002_radar.sql', '003_radar_starter.sql', '004_radar_clear_starter.sql', '005_radar_automations.sql', '006_radar_context.sql', '007_radar_news.sql', '008_architecture.sql', '009_poa.sql', '009_radar_schedule.sql', '010_app_settings.sql'];
+const ALL_MIGRATIONS = ['001_init.sql', '002_radar.sql', '003_radar_starter.sql', '004_radar_clear_starter.sql', '005_radar_automations.sql', '006_radar_context.sql', '007_radar_news.sql', '008_architecture.sql', '009_poa.sql', '009_radar_schedule.sql', '010_app_settings.sql', '011_delivery.sql', '012_crew.sql', '013_code_homes.sql', '014_jira_cancelled.sql', '015_app_looks.sql'];
 
 describe('migrations', () => {
   it('apply once, in order, and a second run does nothing', async () => {
@@ -24,7 +24,8 @@ describe('migrations', () => {
     expect(first.applied).toEqual(ALL_MIGRATIONS);
     expect(await migrate(db)).toEqual({ applied: [], alreadyApplied: ALL_MIGRATIONS.length });
     await db.close();
-  });
+    // It starts its database in the test itself, so it gets the time a hook gets.
+  }, 60_000);
 
   it('roll a broken migration back and name it', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'fd-mig-'));

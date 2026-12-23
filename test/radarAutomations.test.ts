@@ -40,7 +40,7 @@ function fakeOpenWebUI(seen: { prompts: string[] }, answer: { next: string }): O
 const memory: ProjectMemoryClient = {
   projects: ['alumni'],
   ask: async (_p, question, task) => ({ text: `Mentors area has no booking (asked: ${question.slice(0, 20)}, ${task}).`, verdict: 'partial', confidence: 'unconfirmed', current: true }),
-  freshness: async () => ({ current: true }),
+  freshness: async () => ({ current: true }), lookUp: async () => '', knows: async () => false,
 };
 
 const SIGNAL = { watch: 'M4', tone: 'opportunity', headline: 'State skill mission tender', means: 'A bid we could make.', sourceName: 'GeM', sourceUrl: 'https://gem.gov.in/t/1', publishedOn: '2026-12-15' };

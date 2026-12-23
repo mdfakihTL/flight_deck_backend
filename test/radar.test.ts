@@ -43,6 +43,8 @@ function fakeMemory(seen: Seen, answers: Record<string, MemoryAnswer | Error>, g
       if (a instanceof Error) throw a;
       return { current: true, commit: `c-${project}` };
     },
+    lookUp: async () => '',
+    knows: async () => false,
   };
 }
 

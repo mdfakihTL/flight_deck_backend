@@ -3,7 +3,7 @@
 The server behind [FlightDeck](https://github.com/mdfakihTL/flight_deck), the agentic SDLC demo app.
 Live: API https://flightdeck-api-u7bf.onrender.com (Render) · app https://flightdeck-red-theta.vercel.app (Vercel)
 · database on Neon (project `flight-deck`, branch `production`).
-It does two jobs:
+It does three jobs:
 
 1. **Sign-in.** There is one account for each FlightDeck seat (the 11 people on the sign-in page) and one
    **super admin** account. A seat account always sits in its own seat. The super admin can sit in any
@@ -14,8 +14,13 @@ It does two jobs:
    For Fit & Size and Proposal it first asks the team's **project memory** (an MCP code graph of
    `alumni` and `trainers_portal_android`) what TLE's platform already has, using the Radar's own
    key. These keys stay on the server and never reach the browser.
+3. **The delivery pipeline.** Any seat raises a request. FlightDeck's POA agent writes the BRD and a
+   mockup, its Architecture agent interviews the team and writes the architecture, POA splits the work
+   into stories, the Testing agent writes hidden tests, the AWS DevOps agent plans the release, and the Coding agent
+   writes a story's code when a developer asks. People approve at each gate. Every request also lives in **Jira**, and work done in
+   Jira counts here too.
 
-The rest of FlightDeck's demo floor (requests, agents, budgets and so on) still runs in the browser on
+The rest of FlightDeck's demo floor (agents, budgets and so on) still runs in the browser on
 made-up data.
 
 Stack: Node 22, TypeScript, Fastify 5, node-postgres, zod. Hosted on Render, with the data in Neon
@@ -61,13 +66,29 @@ To make a signed-in call, send `Authorization: Bearer <token>` with the token fr
 | `GET /api/radar/context/preview?q=` | super admin | The business context an agent would get for a card about `q`. |
 | `POST /api/radar/signals` | super admin | Adds a public news item `{ watch (M1–M9), tone, headline, means, sourceName, sourceUrl (https), publishedOn, ideaId? }`. The link is stored and shown, never fetched by the server. |
 | `POST /api/radar/scan` | super admin | The Market Scout reads the 8 newest open signals and the open cards. Returns the saved `run`. |
-| `GET /api/architecture/runs` | developer, tech lead, Head of Tech, pipeline owner, super admin | Every design run, newest first: `{ configured, runs, startsLeftToday, canDecide }`. |
-| `GET /api/architecture/runs/:id` | same | One run: `{ run, session, can }`. `session` is the agent's run, checked and trimmed: its messages, the open question round, the document and the tech lead's decision. `can` says what this person may do now (`answer`, `revise`, `retry`, `decide`, with `decideWhy` when not). |
-| `POST /api/architecture/runs` | same | `{ title, requestRef? (eg TDRF-1065), build, existing?[{ name, description }], constraints?[] }`. Answers 202 at once; the agent's first turn runs in the background. Personal details are removed first. At most 20 starts a day. |
-| `POST /api/architecture/runs/:id/answers` | same | `{ answers: [{ id, selected[], other? }] }`: every question in the open round, with options the agent offered or your own words. 202, then the agent's next turn runs in the background. |
-| `POST /api/architecture/runs/:id/revise` | same | `{ text }`: ask for changes to the document; the agent writes a new version. |
-| `POST /api/architecture/runs/:id/retry` | same | A run that stopped: resends a start that never came back (same key, so never a second run) or asks the agent to carry on. |
-| `POST /api/architecture/runs/:id/decision` | tech lead, Head of Tech, super admin | `{ decision: approved \| changes_requested \| rejected, docVersion, comment? }`: the H2 tech sign-off on the version the tech lead read; `409 newer_version` if the agent has written a newer one since. Never by the person who started the run. A comment is required unless approved; asked-for changes go straight to the agent. |
+| `GET /api/delivery/requests` | every seat | The requests this person may see (their own, or all for seats that see every request), the newest activity across them, and whether the agents and Jira are connected. |
+| `GET /api/delivery/requests/:id` | asker, or sees all | One request with its lifecycle, questions, documents, stories, full activity, every agent run (with what it read from memory and context), its Jira items, and `can`: what this person may do now. |
+| `POST /api/delivery/requests` | can raise | `{ title, text, files?[{ name, text }], key? }`. POA starts at once. The same `key` raises one request. |
+| `POST /api/delivery/read-files` | can raise | A form upload, up to 5 files of 10 MB. Returns their text, with personal details removed, for the person to check before raising. |
+| `POST /api/delivery/requests/:id/answer` | asker, PO, tech lead · design: developer, tech lead, Head of Tech | `{ answers[{ questionId, selected[], other }], assumeRest }`. |
+| `POST /api/delivery/requests/:id/decide` | BRD: product owner · architecture: tech lead, Head of Tech · never the asker | `{ doc: brd \| architecture, version, approve, note?, needsDesign? }`. `409 stale` when a newer version exists. |
+| `POST /api/delivery/requests/:id/back` | whoever may take that decision | `{ to: brd_review \| interview \| design_review \| release, seen, note? }`. Takes an approval back. `seen` is the id of the newest activity line the person had in front of them: `409 stale` when a person did something after it, or when a planned story is finished. What can be taken back, and what that sets aside, is in `back` of the request. |
+| `POST /api/delivery/requests/:id/hold` `cancel` `reopen` `retry` `comment` `change` `story` | by rule | Pause or resume, stop, bring back, let a failed agent try again, comment, change what was asked, move a story. Each answers with the request as it is now. |
+| `GET /api/delivery/requests/:id/documents/:kind/:version` | asker, or sees all | One version's text. Add `/file?format=docx`, `md` or `html` to download it. |
+| `POST /api/delivery/similar` | can raise | `{ title, text }`. Earlier requests that share most of their words, with `mayOpen`. |
+| `POST /api/delivery/requests/:id/code` | developer, tech lead | `{ refs[], note? }`. The Coding agent writes these stories. |
+| `POST /api/delivery/requests/:id/code/decide` | developer, tech lead, not the one who asked for it | `{ ref, version, approve, note? }`. Approving a failed verdict needs a note. |
+| `POST /api/delivery/requests/:id/code/back` | developer, tech lead, not the one who asked for it | `{ ref, version }`. Takes the approval of the code back, unless it is in a pull request already. |
+| `POST /api/delivery/requests/:id/code/stop` `code/pull` | developer, tech lead | `{ ref }`. Take the story back from the agents, or push approved code to the repository as a pull request. |
+| `POST /api/delivery/requests/:id/repository` | developer, tech lead | `{ name?, home?: github \| aws }`. Makes the private repository of a new project now, under another name or in another place if given ([docs/code-homes.md](docs/code-homes.md)). |
+| `GET /api/delivery/requests/:id/code/:ref/:version` | seats that read code | The files, and for QA what each hidden test found. |
+| `POST /api/delivery/requests/:id/check` | developer, tech lead, QA | `{ kind: smoke \| load, target }`. Runs the test plan's test on an allowed test site. Takes up to half a minute. |
+| `POST /api/delivery/requests/:id/release` | QA, not the asker | `{ version, since, approve, note?, reopen[]? }`. Accept, or send stories back. `since` is `waiting.since` as the person saw it. |
+| `GET /api/delivery/crew` | sees all requests | What the orchestrator sees: every agent with its tools, instructions, work and results, what needs somebody, and the new projects. |
+| `GET /api/delivery/jira` | super admin | Whether Jira is connected, the last sync, and which Jira account is which seat. |
+| `POST /api/delivery/jira/people` | super admin | `{ accountId, userId \| null }`: links a Jira account to a seat, or unlinks it. |
+| `POST /api/delivery/jira/sync` | super admin | One full pass now. |
+| `POST /api/jira/webhook` | webhook secret | `X-FlightDeck-Secret: <JIRA_WEBHOOK_SECRET>`. Only says "look now": the body is never read. |
 | `POST /api/admin/demo-data` | super admin | `{ on }`. Shows or hides FlightDeck's made-up demo data on every seat. Off by default; each change goes to the audit log. |
 | `GET /api/admin/users` | super admin | Lists every account. Hashes are never included. |
 | `GET /api/admin/audit?limit=50` | super admin | Shows recent sign-ins, password changes and Radar calls. |
@@ -169,63 +190,54 @@ the job (`src/radar/jobs.ts`), fencing the card and the memory answer as data �
 the agent → it saves the whole run and writes `radar.run` to the audit log. If project memory does not
 answer, the agent still works from the card alone, and the run says so.
 
-### The Architecture Agent (`src/architecture/`, migration `008_architecture.sql`)
+### The delivery pipeline (`src/delivery/`)
 
-The team's Architecture Agent is a separate app (Python, on Vercel). It interviews a developer with
-multiple-choice rounds, reads back every decision, then writes a 19-section architecture document that
-proves 62 mandatory standards. FlightDeck runs it for requests marked **Needs architect** (they break the
-pilot fence: new tables, a new app), and the tech lead signs the document off: the **H2** tech gate.
+Five agents and one orchestrator take a request from a first message to a result QA accepted. People approve at
+every gate, in the app or in Jira.
 
-- **One key, on the server.** FlightDeck calls the agent's TDRF intake (`POST /api/tdrf/request`) and its
-  session API with its own client key (`ARCH_AGENT_KEY` here, `ARCH_AGENT_CLIENT_KEY_FLIGHTDECK` on the
-  agent). The browser never sees it. The agent keeps the conversation and the document. Without the key
-  (render.yaml sets only the URL) the API still starts and the screen says the agent is not connected.
-- **Turns run in the background.** A turn runs the model and can take minutes (the agent's limit is 300 s),
-  so a start, a set of answers or a revision answers 202 at once and the page polls the run.
-  `architecture_runs.busy_since` claims the run for one turn, so two people pressing at once never send two.
-  A turn not back after 7 minutes (eg the server restarted while it was out) is marked failed when the run is
-  next read, and **Try again** sends it again: a start under the same
-  `request_id` (the agent returns the same run, never a second paid one), or "carry on" for a stopped turn.
-- **Only what the agent asked.** Answers are checked against the open round the agent sent: every question
-  answered, with the agent's own options or the person's own words. Requirements, own answers, revisions and
-  sign-off comments pass through the same PII Shield as the Radar's context (emails, phone numbers, Aadhaar, PAN removed).
-- **Who.** Developers, tech leads, the Head of Technology and the pipeline owner design. The tech lead or
-  the Head of Technology signs off, never on a run they started (nobody approves their own work). Asked-for
-  changes go to the agent at once, and the new version waits for a new decision. A decision names the version
-  it is for, and a sign-off counts only on the version it was given on.
-- Every start, set of answers, revision, retry and decision is in `audit_log` as `architecture.*`, without
-  the text itself.
+| Stage | Who acts | What happens |
+|---|---|---|
+| Read the request | POA | Requirements with the exact words they come from, acceptance criteria, what TLE already has. Stops and asks when it was asked before. |
+| Answer questions | asker, product owner, tech lead | Only when an answer changes what gets built. At most 3 rounds, or "go ahead with assumptions". |
+| Approve the BRD | product owner, not the asker | BRD and mockup. Asking for changes makes a new version. |
+| Design questions | developer, tech lead, Head of Tech | Only when the work needs a design. At most 5 rounds and 16 questions, then every decision is read back and a person confirms. |
+| Write, then approve the architecture | Architecture agent, then tech lead or Head of Tech, not the asker | A 19-section document with diagrams and the standards check. |
+| Split into stories | POA | Each traces to requirements, with acceptance criteria, tests and what it waits for. |
+| Write the tests | Testing agent | Hidden acceptance tests from the BRD, before any code. A smoke test, a load test and the steps to accept. |
+| Plan the release | AWS DevOps agent | What changes in AWS, each step with its undo, alarms, cost. |
+| Build | the team, or the Coding agent when a developer asks | The Testing agent reads the agent's code against the hidden tests; a person who did not ask for it approves. |
+| Accept and release | QA, not the asker | Accept, or send stories back. Not while the last smoke test failed. |
 
-### Requests to POA (`src/poa/`, migration `009_poa.sql`)
+Read more in [docs/](docs/): [how it is built](docs/architecture.md) · [the agents and the orchestrator](docs/agents.md)
+· [context and memory](docs/context-and-memory.md) · [testing, with smoke and load tests](docs/testing.md) ·
+[Jira](docs/jira.md) · [mockups in the real look](docs/looks.md) · [running it](docs/runbook.md)
 
-People raise requests to POA (the team's Parsing & Orchestration Agent) from the Requests screen, answer
-its questions and approve its plan there. POA then runs the team pipeline: architecture, Jira, coding,
-testing, hand-off and hosting.
-
-- **How FlightDeck reaches POA.** FlightDeck never calls POA itself and holds no POA token. It asks POA's
-  agent in TLE's Open WebUI (model `POA_OPENWEBUI_MODEL`, default `delulu-poa`) to run one function of its
-  tool (`POA_OPENWEBUI_TOOL`, default `delulu_poa`) with exact arguments, in a short chat that is deleted
-  afterwards (`poaAgent.ts`). Only the tool's own result is used, and only if the model ran exactly that
-  function with exactly those arguments; the model's prose is never used.
-- **Every action is signed** (`poaSignature.ts`). A request's text is shown to the agent, so it could try to
-  talk the agent into another action (approve, answer, cancel). FlightDeck signs each call with
-  `POA_ACTION_SECRET`: an HMAC over the function name, the time and each argument. The tool refuses any
-  call from FlightDeck's Open WebUI account without a valid signature for exactly that call (made in the
-  last 10 minutes, used once), before anything reaches POA. Set the tool's valves `flightdeck_secret` (the
-  same value) and `signed_accounts` (FlightDeck's Open WebUI account). Without the secret, FlightDeck
-  says POA is not connected.
-- **Who may do what** (`poaRules.ts`, the app's permission names). Anyone with "Raise a request" raises.
-  People see their own requests; seats with "See every request" see all. Questions about a request (what to
-  build, which project) are for the person who asked or a product owner. Approvals are never the asker's
-  own: plan approval (a product owner or a tech lead), Jira confirmation, design review, and the
-  architecture (the tech lead or the Head of Technology, the same people as the Architecture screen's
-  sign-off). The super admin may do everything. An unknown kind of question is for the super admin only.
-  Every rule is checked on the server, against the question as POA has it at that moment.
-- **No personal details leave.** Titles, descriptions, answers, notes and cancel reasons pass through the
-  PII Shield (`cleanText` / `cleanField`: emails, phone numbers, Aadhaar and PAN removed) before POA.
-- **Live links.** A request's live address is passed on only when it is a plain `https://` address.
-- `poa_requests` keeps who asked, the title and the last status seen; POA keeps the request itself. Every
-  raise, answer, decision and cancel is in `audit_log` as `poa.*`.
+- **An approval can be taken back** (`goBack.ts`): the request waits at that decision again and what came after it is set aside.
+  Stories people added by hand stay, but the agents stop on them. A pull request stays open, and the page says so.
+- **One engine, two doors.** `engine.ts`, `changes.ts`, `crewChanges.ts` and `goBack.ts` hold every change. The API and the Jira link both
+  call them, so a click here and a move in Jira meet the same rules (`deliveryRules.ts`).
+- **The history is the source of truth.** Each change and its line in `delivery_events` are one transaction.
+  The lifecycle (when each stage began, how long it took, who moved it on) is worked out from those lines.
+- **Memory and context.** Every agent job reads TLE's business context (the Radar's Business context), the
+  team's project memory (asked with the request id as the task), earlier requests like this one, and the
+  request's own case file: answers, decisions and comments. `delivery_runs` keeps what each job read.
+- **The model proposes, code decides.** Answers are JSON checked by zod and by each job's own checks: quotes
+  must be in the request, every requirement needs a story, every decision and standard needs an answer. A
+  refused answer goes back with the reason, 3 tries in all. The BRD is written by code from the checked
+  answer. Without project memory nothing is ever marked "already there".
+- **Standards.** Only 38 of TLE's 62 mandatory standards are checked: the wording of the other 24 is not in
+  FlightDeck yet, and every document says so. Add them to `architectureKnowledge.json`.
+- **Jobs survive restarts.** A job claims its request with a token; an answer that comes back after the
+  request moved on is kept but not used. A stopped server gives its jobs back. At most 3 jobs run at once.
+- **Daily limits**, so nobody can run up the bill, here or through Jira: 10 new requests a person and 60 in all;
+  80 agent jobs a request, 200 a person's requests and 400 in all. A request that meets a limit says so and
+  goes on the next day (`deliveryRules.ts`).
+- **Who sees what.** POA's words go straight to the person who asked, so it gets other people's requests in
+  full only when that person may see them all; otherwise only their name and stage. What a job read is shown only to seats that
+  follow every request.
+- **Files and pages from outside are not trusted.** Uploads are read in one pass with a size limit (`radar/markup.ts`), and
+  a mockup keeps only plain page elements and styles (`mockupHtml.ts`) before it is shown or attached in Jira.
+- Personal details (emails, phone numbers, Aadhaar, PAN) are removed before anything is saved or sent.
 
 ### Sign-in safety
 
@@ -247,13 +259,13 @@ testing, hand-off and hosting.
 
 ```bash
 npm install
-cp .env.example .env            # then fill it in (see "Settings" below)
-npm run db:local                # a real Postgres with no Docker (PGlite), port 5433. Leave it running.
-# put the DATABASE_URL line it prints into .env
+cp .env.example .env            # fill in the agents, project memory and Jira (see "Settings" below)
 npm run credentials:generate    # makes credentials.local.json (git-ignored): one password per account
-npm run db:setup                # creates the tables and the 12 accounts
-npm run dev                     # API on http://localhost:8080
+npm run local                   # API on http://localhost:8080 with a database of its own, kept in .pglite/
 ```
+
+`npm run local` never touches the database in `DATABASE_URL`. The agents, project memory and Jira are the real ones.
+**`npm run dev` does use `DATABASE_URL`, and runs new migrations on it: never start it with the live address there.**
 
 Then run the FlightDeck app with `npm run dev`. Its Vite server forwards `/api` to `localhost:8080`.
 
@@ -294,6 +306,7 @@ signs those accounts out.
    - `CORS_ORIGINS`: the FlightDeck app's address, for example `https://flightdeck-red-theta.vercel.app`
    - `OPENWEBUI_BASE_URL` and `OPENWEBUI_API_KEY`
    - `PROJECT_MEMORY_KEY`: the Radar's own key (`pm_radar_…`)
+   - `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_WEBHOOK_SECRET` (see [docs/jira.md](docs/jira.md))
 3. Deploy. Migrations run on every start. Check `https://<service>.onrender.com/healthz`.
 4. In Vercel, set `VITE_API_BASE_URL=https://<service>.onrender.com` on the FlightDeck project (type
    Config: it is a public address, not a secret) and redeploy, since the value is written into the page
@@ -325,20 +338,35 @@ address. `TRUST_PROXY_HOPS` is only the fallback when the header is missing. Che
 | `LOGIN_MAX_FAILURES` / `LOGIN_FAILURE_WINDOW_MINUTES` | | 10 / 60 | When an account locks. |
 | `LOGIN_IP_MAX_FAILURES` / `LOGIN_LOCK_MINUTES` | | 5 / 15 | How many tries per address and username, and how long a lock lasts. |
 | `LOGIN_RATE_PER_MINUTE` | | 10 | Login tries per address per minute. |
-| `OPENWEBUI_BASE_URL`, `OPENWEBUI_API_KEY` | for the Radar | | TLE's Open WebUI (https only). |
+| `OPENWEBUI_BASE_URL`, `OPENWEBUI_API_KEY` | for every agent | | TLE's Open WebUI (https only). |
 | `PROJECT_MEMORY_URL` | for the Radar | | `https://project-memory-ten.vercel.app/mcp`. A pasted `?project=` is read too. |
 | `PROJECT_MEMORY_KEY` | for the Radar | | The Radar's key (role `radar-agent`). |
 | `PROJECT_MEMORY_PROJECTS` | | `alumni` | For example `alumni,trainers_portal_android`. |
-| `POA_ACTION_SECRET` | for requests to POA | | 32+ characters. Signs every action; the same value as the `delulu_poa` tool's valve `flightdeck_secret`. |
-| `POA_OPENWEBUI_MODEL` | | `delulu-poa` | POA's agent in Open WebUI. |
-| `POA_OPENWEBUI_TOOL` | | `delulu_poa` | Its tool's id in Open WebUI. |
+| `PROJECT_MEMORY_DELIVERY_KEY` | | the Radar's key | The delivery agents' own project memory key, so its logs tell them apart from the Radar. |
+| `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` | for Jira | | For example `https://your-team.atlassian.net`. Until all three are set, requests run in FlightDeck alone. |
+| `JIRA_PROJECT_KEY` | | `FDT` | The one project FlightDeck shares. |
+| `JIRA_WEBHOOK_SECRET` | | | 32+ characters. Jira's automation rule sends it. |
+| `JIRA_SYNC_SECONDS` | | 60 in production, else 0 | How often FlightDeck looks at Jira by itself. 0: only when told. |
+| `APP_URL` | | first https address in `CORS_ORIGINS` | The app's address, for links in Jira. |
+| `GITHUB_TOKEN` | for new projects on GitHub, and to read a repository | on a laptop: the login of the GitHub CLI | Its rights are in [docs/code-homes.md](docs/code-homes.md). |
+| `GITHUB_OWNER` | | the token's own account | The GitHub organisation new repositories belong to. |
+| `GITHUB_REPO` | for the Coding agent to read an existing project | | `owner/name`. Unset: work on existing projects is written from the documents alone. |
+| `GITHUB_BASE_BRANCH` | | `main` | The branch it reads and opens draft pull requests against. |
+| `CODECOMMIT_REGION` | for new projects on in-house AWS | | `ap-south-1` or `ap-south-2`. The login is AWS's usual one ([docs/code-homes.md](docs/code-homes.md)). |
+| `CHECK_TARGETS` | for smoke and load tests of requests | none | Test sites, comma-separated, for example `https://uat.example.com`. Never the live site. |
+| `APP_LOOKS_DIR` | for mockups in the look of the real application | `looks.local` | The folder `npm run looks:sync` writes to. Never commit what is in it ([docs/looks.md](docs/looks.md)). |
+| `RATE_LIMIT_PER_MINUTE` | | 300 | Requests a minute from one address. |
 | `RADAR_CRON_TOKEN` | for the daily schedule | | 32+ characters. The same value as the GitHub repository secret `RADAR_CRON_TOKEN`. |
 
 ## Other commands
 
 | Command | What it does |
 |---|---|
-| `npm run agents:sync` / `agents:check` | Creates or updates the six Radar agents in Open WebUI from `src/radar/radarAgents.json` and checks that each one answers. The FlightDeck app keeps a copy of this file for its labels, so change both together. |
+| `npm run agents:sync` / `agents:check` | Creates or updates FlightDeck's agents in Open WebUI and checks that each one answers: the Radar's (`src/radar/radarAgents.json`; the app keeps a copy for its labels, so change both) and the delivery pipeline's (`src/delivery/deliveryAgents.json`). Add `-- --only delivery` for one group. |
+| `npm run jira:setup` | Checks the Jira token, makes the project if it is not there, and checks its item types. |
+| `npm run looks:sync -- <app> <folder>` | Takes how an application looks from a checkout of its frontend, for mockups ([docs/looks.md](docs/looks.md)). |
+| `npm run looks:push -- <app>` | Saves that look in the database of `DATABASE_URL`, where the live server reads it. Changes one row, never the tables. |
+| `npm run smoke` / `npm run load` | Is FlightDeck up and closed to strangers; how fast it answers ten people ([docs/testing.md](docs/testing.md)). |
 | `npm run user:password -- <username>` | Gives one account a new random password, signs it out everywhere, and updates `credentials.local.json`. Use it when someone forgets a password they changed themselves; the file does not know passwords people picked in the app. |
 | `npm run db:migrate` | Applies new SQL files in `migrations/`. The server also does this when it starts. |
 

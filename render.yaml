@@ -46,9 +46,28 @@ services:
       # the repository secret RADAR_CRON_TOKEN. Unset: the Radar's automations run only when pressed.
       - key: RADAR_CRON_TOKEN
         sync: false
-      # The team's Architecture Agent. The key is FlightDeck's client key: the same value as
-      # ARCH_AGENT_CLIENT_KEY_FLIGHTDECK on the agent's Vercel project.
-      - key: ARCH_AGENT_URL
-        value: https://architecture-agent.vercel.app
-      - key: ARCH_AGENT_KEY
+      # Jira, shared with the delivery pipeline (docs/jira.md).
+      - key: JIRA_BASE_URL
+        sync: false
+      - key: JIRA_EMAIL
+        sync: false
+      - key: JIRA_API_TOKEN
+        sync: false
+      - key: JIRA_PROJECT_KEY
+        value: FDT
+      - key: JIRA_WEBHOOK_SECRET
+        sync: false
+      # Where the code of new projects lives (docs/code-homes.md). Empty: no repository can be made there.
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: GITHUB_OWNER
+        sync: false
+      # In-house AWS: ap-south-1, with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY of a login made only for this.
+      - key: CODECOMMIT_REGION
+        sync: false
+      # Optional: the repository for work on what TLE already has (docs/runbook.md). Empty: written from the documents alone.
+      - key: GITHUB_REPO
+        sync: false
+      # Optional: test sites for a request's smoke and load tests. Never the live site.
+      - key: CHECK_TARGETS
         sync: false

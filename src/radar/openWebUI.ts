@@ -10,13 +10,52 @@ export interface OpenWebUIClient {
   /** Ids of the models Open WebUI has. Cached for a minute. */
   listModels(): Promise<readonly string[]>;
   /** One question to one agent; its reply text. */
-  chat(model: string, prompt: string): Promise<string>;
+  chat(model: string, prompt: string, opts?: ChatOptions): Promise<string>;
+  /** One turn of a longer talk, in which the agent may ask for a tool instead of answering. Absent where nothing uses tools. */
+  converse?: (model: string, messages: readonly ChatMessage[], opts?: ConverseOptions) => Promise<Turn>;
+}
+
+/** A tool as the model is told about it. FlightDeck runs it, never Open WebUI. */
+export interface ToolSpec {
+  type: 'function';
+  function: { name: string; description: string; parameters: Record<string, unknown> };
+}
+export interface ToolCall {
+  id: string;
+  name: string;
+  /** JSON, as the model wrote it. */
+  arguments: string;
+}
+export type ChatMessage =
+  | { role: 'user'; content: string }
+  | { role: 'tool'; tool_call_id: string; name: string; content: string }
+  | { role: 'assistant'; content: string | null; tool_calls?: readonly unknown[] };
+export interface Turn {
+  content: string;
+  toolCalls: ToolCall[];
+  /** Goes back unchanged in the next turn: the model signs its own tool calls and refuses them without. */
+  message: ChatMessage;
+}
+
+export interface ChatOptions {
+  timeoutMs?: number;
+  /** For long answers: the reply comes in pieces, so the gateway in front of Open WebUI, which drops a silent call after 60 seconds, keeps it open. */
+  stream?: boolean;
+  /** This answer needs no looking up: it is written from what the prompt holds. */
+  noTools?: boolean;
+  /** Think less before the first word. Streaming does not help while a model thinks: nothing is sent, and the gateway drops the call. */
+  effort?: 'low';
+}
+export interface ConverseOptions extends ChatOptions {
+  tools?: readonly ToolSpec[];
 }
 
 const CHAT_TIMEOUT_MS = 60_000;
 const MODELS_TIMEOUT_MS = 15_000;
 const MODELS_TTL_MS = 60_000;
 const MAX_REPLY_BYTES = 512_000;
+/** Each streamed piece comes in its own envelope, and the last one carries the model's own long signature. */
+const MAX_STREAM_BYTES = 6_000_000;
 
 const parse = (s: string | null): unknown => {
   try {
@@ -47,24 +86,76 @@ function failure(status: number, body: unknown): UpstreamError {
   return new UpstreamError('openwebui', `Open WebUI answered with an error (HTTP ${status}).`, status);
 }
 
+interface RawCall {
+  index?: number;
+  id?: string;
+  function?: { name?: string; arguments?: string };
+}
+interface RawMessage {
+  content?: unknown;
+  tool_calls?: RawCall[];
+}
+interface Piece {
+  choices?: { delta?: RawMessage }[];
+  error?: unknown;
+}
+
+/** A tool call can come in pieces: the same place in the list, more of its input each time. */
+function joinCalls(pieces: readonly RawCall[]): RawCall[] {
+  const calls = new Map<string, RawCall>();
+  pieces.forEach((c, n) => {
+    const key = c.index !== undefined ? `at ${c.index}` : (c.id ?? `piece ${n}`);
+    const was = calls.get(key);
+    // Two whole calls can carry the same place in the list: a new id starts a new call.
+    const same = was !== undefined && (!c.id || c.id === was.id);
+    if (was && same) calls.set(key, { ...was, ...c, id: was.id ?? c.id, function: { name: was.function?.name ?? c.function?.name, arguments: `${was.function?.arguments ?? ''}${c.function?.arguments ?? ''}` } });
+    else calls.set(was ? `${key} ${n}` : key, c);
+  });
+  return [...calls.values()];
+}
+
+/** The whole message from a stream of `data: {…}` lines. Null when it broke off or carried an error. */
+function streamedMessage(body: string): RawMessage | null {
+  const lines = body.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim());
+  if (!lines.includes('[DONE]')) return null;
+  const pieces = lines.filter((l) => l !== '[DONE]').map((l) => parse(l) as Piece | null);
+  if (pieces.some((p) => p === null || (typeof p === 'object' && p.error))) return null;
+  const deltas = pieces.map((p) => p?.choices?.[0]?.delta);
+  const calls = joinCalls(deltas.flatMap((d) => d?.tool_calls ?? []));
+  return { content: deltas.map((d) => d?.content).filter((c): c is string => typeof c === 'string').join(''), ...(calls.length ? { tool_calls: calls } : {}) };
+}
+
+const wholeMessage = (body: unknown): RawMessage | undefined => (body as { choices?: { message?: RawMessage }[] } | null)?.choices?.[0]?.message;
+
 export function createOpenWebUIClient(cfg: OpenWebUIConfig, fetchImpl: Fetch = fetch, now: () => number = Date.now): OpenWebUIClient {
   const auth = { Authorization: `Bearer ${cfg.key}` };
   let cache: { at: number; ids: readonly string[] } | undefined;
 
-  async function call(path: string, init: RequestInit, timeoutMs: number): Promise<unknown> {
+  /** One call: its answer as JSON, or the text of a streamed one. */
+  async function call(path: string, init: RequestInit, timeoutMs: number): Promise<{ json: unknown } | { streamed: RawMessage }> {
     let res: Response;
+    let text: string | null;
     try {
       res = await fetchImpl(`${cfg.base}${path}`, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
+      const streaming = res.ok && (res.headers.get('content-type') ?? '').includes('text/event-stream');
+      text = await readCapped(res, streaming ? MAX_STREAM_BYTES : MAX_REPLY_BYTES);
+      if (streaming) {
+        const streamed = text === null ? null : streamedMessage(text);
+        if (streamed === null) throw new UpstreamError('openwebui', 'Open WebUI’s answer broke off before the end.', 502);
+        return { streamed };
+      }
     } catch (e) {
+      if (e instanceof UpstreamError) throw e;
       throw new UpstreamError('openwebui', isTimeout(e) ? 'Open WebUI took too long to answer.' : 'Open WebUI could not be reached.');
     }
-    const body = parse(await readCapped(res, MAX_REPLY_BYTES));
-    if (!res.ok) throw failure(res.status, body);
-    return body;
+    const json = parse(text);
+    if (!res.ok) throw failure(res.status, json);
+    return { json };
   }
 
   async function fetchModels(): Promise<readonly string[]> {
-    const body = await call('/api/models', { headers: auth }, MODELS_TIMEOUT_MS);
+    const got = await call('/api/models', { headers: auth }, MODELS_TIMEOUT_MS);
+    const body = 'json' in got ? got.json : null;
     const data = typeof body === 'object' && body !== null ? (body as { data?: unknown }).data : undefined;
     const ids = Array.isArray(data) ? data.map((m) => (m as { id?: unknown } | null)?.id).filter((id): id is string => typeof id === 'string') : [];
     cache = { at: now(), ids };
@@ -83,22 +174,32 @@ export function createOpenWebUIClient(cfg: OpenWebUIConfig, fetchImpl: Fetch = f
     }
   }
 
+  async function converse(model: string, messages: readonly ChatMessage[], opts?: ConverseOptions): Promise<Turn> {
+    const got = await call(
+      '/api/chat/completions',
+      {
+        method: 'POST',
+        headers: { ...auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, stream: opts?.stream ?? false, messages, ...(opts?.tools?.length ? { tools: opts.tools } : {}), ...(opts?.effort ? { reasoning_effort: opts.effort } : {}) }),
+      },
+      opts?.timeoutMs ?? CHAT_TIMEOUT_MS,
+    ).catch(async (e: unknown) => {
+      throw e instanceof AgentNotFound ? await explainNotFound(model, e) : e;
+    });
+    const m = 'streamed' in got ? got.streamed : wholeMessage(got.json);
+    const content = typeof m?.content === 'string' ? m.content : '';
+    const raw = (m?.tool_calls ?? []).map((c, n) => ({ ...c, id: c.id ?? `call_${n}` }));
+    const toolCalls = raw.flatMap((c) => (c.function?.name ? [{ id: c.id, name: c.function.name, arguments: c.function.arguments ?? '' }] : []));
+    if (!content.trim() && toolCalls.length === 0) throw new UpstreamError('openwebui', 'Open WebUI answered, but not with a chat reply.');
+    return { content, toolCalls, message: { role: 'assistant', content: content || null, ...(raw.length ? { tool_calls: raw } : {}) } };
+  }
+
   return {
     listModels,
-    async chat(model, prompt) {
-      const body = await call(
-        '/api/chat/completions',
-        {
-          method: 'POST',
-          headers: { ...auth, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model, stream: false, messages: [{ role: 'user', content: prompt }] }),
-        },
-        CHAT_TIMEOUT_MS,
-      ).catch(async (e: unknown) => {
-        throw e instanceof AgentNotFound ? await explainNotFound(model, e) : e;
-      });
-      const content = (body as { choices?: { message?: { content?: unknown } }[] } | null)?.choices?.[0]?.message?.content;
-      if (typeof content !== 'string' || !content.trim()) throw new UpstreamError('openwebui', 'Open WebUI answered, but not with a chat reply.');
+    converse,
+    chat: async (model, prompt, opts) => {
+      const { content } = await converse(model, [{ role: 'user', content: prompt }], opts);
+      if (!content.trim()) throw new UpstreamError('openwebui', 'Open WebUI answered, but not with a chat reply.');
       return content;
     },
   };
