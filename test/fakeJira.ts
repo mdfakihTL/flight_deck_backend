@@ -73,7 +73,8 @@ export interface FakeJira {
   /** Jira answers as if the item were not there, eg when it is closed to this account. */
   hide: (key: string, on: boolean) => void;
   person: {
-    create: (who: Who, i: { summary: string; text?: string; type?: string; parent?: string; labels?: string[] }) => string;
+    /** `daysAgo`: the item was there before the test began. */
+    create: (who: Who, i: { summary: string; text?: string; type?: string; parent?: string; labels?: string[]; daysAgo?: number }) => string;
     move: (who: Who, key: string, to: Where) => void;
     comment: (who: Who, key: string, text: string) => void;
     edit: (who: Who, key: string, i: { summary?: string; text?: string }) => void;
@@ -114,9 +115,9 @@ export function fakeJira(people: readonly Who[] = [OWNER]): FakeJira {
     if (items.length) i.histories.unshift({ created: iso(i.updated), author: who, items });
   };
 
-  const create = (who: Who, typeName: string, f: { summary: string; description: unknown; parent?: string; labels?: string[] }): string => {
+  const create = (who: Who, typeName: string, f: { summary: string; description: unknown; parent?: string; labels?: string[]; daysAgo?: number }): string => {
     const key = `FDT-${next++}`;
-    const at = tick();
+    const at = tick() - (f.daysAgo ?? 0) * 86_400_000;
     const type = TYPES.find((t) => t.name === typeName || t.id === typeName) ?? TYPES[1]!;
     issues.set(key, { key, type, parent: f.parent ?? null, summary: f.summary, description: f.description, labels: f.labels ?? [], status: 'new', creator: who, created: at, updated: at, comments: [], attachments: [], histories: [] });
     return key;
@@ -153,9 +154,12 @@ export function fakeJira(people: readonly Who[] = [OWNER]): FakeJira {
 
   function find(jql: string): Issue[] {
     const label = /labels = "([^"]+)"/.exec(jql)?.[1];
-    const minutes = /updated >= "-(\d+)m"/.exec(jql)?.[1];
-    const from = minutes ? Date.now() - Number(minutes) * 60_000 : 0;
-    return [...issues.values()].filter((i) => !hidden.has(i.key) && i.updated < lagFrom && (!label || i.labels.includes(label)) && i.updated >= from).sort((a, b) => a.created - b.created);
+    const since = (field: string): number => {
+      const minutes = new RegExp(`${field} >= "-(\\d+)m"`).exec(jql)?.[1];
+      return minutes ? Date.now() - Number(minutes) * 60_000 : 0;
+    };
+    const [updated, created] = [since('updated'), since('created')];
+    return [...issues.values()].filter((i) => !hidden.has(i.key) && i.updated < lagFrom && (!label || i.labels.includes(label)) && i.updated >= updated && i.created >= created).sort((a, b) => a.created - b.created);
   }
 
   async function answer(method: string, path: string, init: RequestInit): Promise<Response> {
@@ -249,7 +253,7 @@ export function fakeJira(people: readonly Who[] = [OWNER]): FakeJira {
       return json(null, 502);
     },
     person: {
-      create: (who, i) => create(who, i.type ?? 'Task', { summary: i.summary, description: doc(i.text ?? ''), ...(i.parent ? { parent: i.parent } : {}), ...(i.labels ? { labels: i.labels } : {}) }),
+      create: (who, i) => create(who, i.type ?? 'Task', { summary: i.summary, description: doc(i.text ?? ''), ...(i.parent ? { parent: i.parent } : {}), ...(i.labels ? { labels: i.labels } : {}), ...(i.daysAgo ? { daysAgo: i.daysAgo } : {}) }),
       move,
       comment: (who, key, text) => void say(who, key, doc(text)),
       edit: (who, key, e) => {

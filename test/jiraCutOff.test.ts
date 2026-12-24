@@ -130,6 +130,73 @@ describe('Jira did it, but the answer was lost', () => {
   });
 });
 
+describe('an item of an older request with the same number (the numbers started again)', () => {
+  const OLD = 'REQ-1001: List of certificate holders';
+  const MAKE = /POST \/rest\/api\/3\/issue$/;
+  /** What an earlier database left in the project: an epic with the label the next REQ-1001 uses too. */
+  const leftover = (): string => at.jira.person.create(OWNER, { summary: OLD, text: 'The older words', type: 'Epic', labels: ['flightdeck', 'fd-req-1001'], daysAgo: 1 });
+  const epics = (): { key: string; summary: string }[] => [...at.jira.issues.values()].filter((i) => i.type.name === 'Epic').map(({ key, summary }) => ({ key, summary }));
+
+  it.each([
+    ['was made, but the answer was lost', () => at.jira.loseNext(MAKE)],
+    ['was not made', () => at.jira.failNext(MAKE, 500)],
+  ])('is not taken for the new one, which %s', async (_, goesWrong) => {
+    const old = leftover();
+    const before = structuredClone(at.jira.issues.get(old));
+    await s.raise();
+    await s.researched();
+    goesWrong();
+    await pass();
+    await pass();
+    await later(4);
+    await sync();
+    expect(epics()).toEqual([{ key: old, summary: OLD }, { key: 'FDT-2', summary: `REQ-1001: ${ASKED.title}` }]);
+    expect(at.jira.issues.get(old)).toEqual(before);
+    expect(items(old)).toEqual([]);
+    expect(items('FDT-2').map((i) => i.summary)).toContain('REQ-1001: H1 · Triage');
+  });
+
+  it('nor when somebody changes it while the new one is still to be made', async () => {
+    const old = leftover();
+    await s.raise();
+    await s.researched();
+    at.jira.failNext(MAKE, 500);
+    await pass();
+    at.jira.person.move(GUEST, old, 'done');
+    await pass();
+    await later(4);
+    await sync();
+    expect(epics()).toEqual([{ key: old, summary: OLD }, { key: 'FDT-2', summary: `REQ-1001: ${ASKED.title}` }]);
+    expect(at.jira.issues.get(old)).toMatchObject({ status: 'done', comments: [] });
+    expect(await events()).not.toContainEqual(expect.stringMatching(/^jira:/));
+    expect((await request()).stage).toBe('h1');
+  });
+
+  it('but a copy of it that a person made to ask again is still taken as their request', async () => {
+    await at.db.query("UPDATE jira_sync SET joined_at = joined_at - interval '2 days'");
+    const copy = at.jira.person.create(GUEST, { summary: `CLONE - ${OLD}`, text: 'We need this again', type: 'Epic', labels: ['flightdeck', 'fd-req-1001'], daysAgo: 1 });
+    await s.atH1();
+    at.jira.person.edit(GUEST, copy, { text: 'We need this again, for 2027' });
+    await sync();
+    expect(await request('REQ-1002')).toMatchObject({ title: `CLONE - ${OLD}`, stage: 'intake' });
+    expect(at.jira.said(copy).join()).toContain('REQ-1002');
+    expect((await request()).stage).toBe('h1');
+  });
+
+  it('and a story made again keeps clear of the older story too', async () => {
+    await s.atH2();
+    const old = at.jira.person.create(OWNER, { summary: 'S1: Export the holders', type: 'Story', labels: ['flightdeck', 'fd-req-1001-story-s1'], daysAgo: 1 });
+    await at.app.delivery.decide(ID, actor('rohan'), { choice: 'Approve' });
+    await at.app.delivery.decide(ID, actor('farah'), { choice: 'Approve' });
+    at.jira.failNext(MAKE, 500);
+    await pass();
+    await later(4);
+    await sync();
+    expect(at.jira.issues.get(old)).toMatchObject({ summary: 'S1: Export the holders', parent: null });
+    expect(items().filter((i) => i.summary.startsWith('S1:'))).toHaveLength(1);
+  });
+});
+
 describe('a person was there a moment earlier', () => {
   it('a move made after the look is not written over', async () => {
     await s.byHand();

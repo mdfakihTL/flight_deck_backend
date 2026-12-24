@@ -38,6 +38,17 @@ const STATUS = { todo: 'new', doing: 'indeterminate', done: 'done' } as const sa
 
 export const labelOf = (id: string, role: LinkRole, ref: string): string => ['fd', id.toLowerCase(), role === 'root' ? '' : role.replace('_', '-'), ref.toLowerCase()].filter(Boolean).join('-');
 
+/** Jira's clock and ours may differ by this much. */
+const CLOCKS_DIFFER_MINUTES = 5;
+const MINUTE = 60_000;
+/**
+ * A label alone does not prove that an item is a request's own: with a new database the numbers start again, and Jira
+ * still has the items of the earlier request with that number. What was there before the request was is never its own.
+ */
+export const isOlder = (r: Pick<RequestRow, 'created_at'>, itemCreated: string): boolean => Date.parse(itemCreated) < r.created_at.getTime() - CLOCKS_DIFFER_MINUTES * MINUTE;
+/** The same for a search in Jira, in minutes back from now: a date there would be in the time zone of the token's account. */
+export const madeSince = (r: Pick<RequestRow, 'created_at'>, now: number): string => `created >= "-${Math.ceil((now - r.created_at.getTime()) / MINUTE) + CLOCKS_DIFFER_MINUTES}m"`;
+
 const newest = (docs: readonly DocRow[], kind: DocKind): DocRow | undefined => docs.filter((d) => d.kind === kind && d.status !== 'superseded').sort((a, b) => b.version - a.version)[0];
 
 /**

@@ -52,8 +52,9 @@ Commands work on the gate’s own item and on the epic, where they mean whatever
   approval, also when FlightDeck reads both at once. What was split at H0 or merged at H4 cannot be taken back.
 - **Nothing is lost or doubled.** A pass reads Jira first, then writes, and looks at an item again just before it
   writes over it: what a person changed a moment ago is read first. Items carry a label, and comments and files are
-  remembered by id, so a write whose answer was lost is found, not repeated. One server syncs at a time (a lease in
-  the database).
+  remembered by id, so a write whose answer was lost is found, not repeated. An item that is older than the request is
+  never taken for one of its own, even with the same label: with a new database the request numbers start again. One
+  server syncs at a time (a lease in the database).
 - **One refusal never stops the rest.** What Jira will not take (a file too big, no “Blocks” link type, a field the
   project requires) is skipped, the rest goes on, and the reason shows on the Jira link page. After 3 refusals that
   request rests for 15 minutes, or until it changes.

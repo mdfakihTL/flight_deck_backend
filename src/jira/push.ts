@@ -8,7 +8,7 @@ import { isDropped, isPassing, type Category, type JiraClient, type JiraIssueTyp
 import { addLink, clearDirty, filesOf, linesForJira, lineTold, linksOf, markComment, markFile, patchLink, removeLink, toldComments, type LinkRow } from './jiraRepo.js';
 import { endedUndone, isOwnMove, lastMove, movedSince } from './ownMove.js';
 import { MARK, rootText } from './texts.js';
-import { allWants, labelOf, type Want } from './wants.js';
+import { allWants, labelOf, madeSince, type Want } from './wants.js';
 
 /**
  * Makes Jira show what the request is now: the epic, one item for every gate and every question, and
@@ -100,10 +100,10 @@ async function written(d: Pushing, link: LinkRow, key: string, version: number):
 }
 
 /** Makes the item. When an earlier try was never answered it is looked for first, long enough for Jira's search to know it. */
-async function makeItem(d: Pushing, link: LinkRow, t: Text, typeId: string, parentKey?: string): Promise<string> {
+async function makeItem(d: Pushing, r: RequestRow, link: LinkRow, t: Text, typeId: string, parentKey?: string): Promise<string> {
   await patchLink(d.db, link.id, { text_unread: true });
   if (link.making_at) {
-    const found = (await d.jira.search(`project = "${d.jira.projectKey}" AND labels = "${link.label}" ORDER BY created ASC`))[0]?.key;
+    const found = (await d.jira.search(`project = "${d.jira.projectKey}" AND labels = "${link.label}" AND ${madeSince(r, Date.now())} ORDER BY created ASC`))[0]?.key;
     if (found) {
       await patchLink(d.db, link.id, { issue_key: found, making_at: null });
       // It was made from the text of that moment.
@@ -191,7 +191,7 @@ async function pushWant(d: Pushing, r: RequestRow, root: LinkRow, project: JiraP
   if (!type) throw new UpstreamError('jira', `The Jira project has no ${root.is_epic ? 'task' : 'sub-task'} type to use.`, 400);
   const link = await linkFor(d, r, links, w);
   if (!link) return;
-  const key = link.issue_key ?? (await makeItem(d, link, w, type.id, root.issue_key ?? ''));
+  const key = link.issue_key ?? (await makeItem(d, r, link, w, type.id, root.issue_key ?? ''));
   if (link.issue_key !== null && link.shown_version !== w.version) await updateText(d, link, key, w);
   const sent = new Set((w.files.length ? await filesOf(d.db, link.id) : []).filter((f) => f.direction === 'out').map((f) => f.name));
   for (const f of w.files) {
@@ -213,7 +213,7 @@ async function pushRoot(d: Pushing, r: RequestRow, project: JiraProject, links: 
   const text: Text = { summary: `${r.id}: ${r.title}`, text: rootText(r, d.urlOf(r.id)), version: r.source_version };
   let key = link.issue_key;
   await piece(d, 'Its item', async () => {
-    if (key === null) key = await makeItem(d, link, text, type.id);
+    if (key === null) key = await makeItem(d, r, link, text, type.id);
     // A person's own item keeps their words, always.
     else if (link.origin === 'flightdeck' && link.shown_version !== r.source_version) await updateText(d, link, key, text);
   });

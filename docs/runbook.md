@@ -38,7 +38,8 @@ migrations run at that start. So before a merge to `main`:
   optional.
 - **The Jira project’s board needs a `Cancelled` column** ([jira.md](jira.md)). `FDT` has it.
 - `npm run agents:sync` once, from a computer with the Open WebUI key. The agents `fd-…` stand next to the older
-  `flightdeck-poa`, `-architect`, `-tester`, `-devops` and `-coder`; take those five out of Open WebUI once the new version is live.
+  `flightdeck-poa`, `-architect`, `-tester`, `-devops` and `-coder`; switch those five off in Open WebUI once the new version is live
+  (done on 24 December 2026; only switched off, so they can be switched on again).
 - Deploy the API and the app together: the older app does not know this API, nor the other way round.
 - For mockups in the real look: `npm run looks:push -- alumni` ([looks.md](looks.md)).
 - Going back: restore the Neon branch from before the deploy, then redeploy the last version. The older version does not know

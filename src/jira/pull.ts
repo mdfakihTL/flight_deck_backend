@@ -10,6 +10,7 @@ import { act, actorOf, record, reply, SOMEONE, type PullDeps } from './pullActor
 import { gateMoved, openHere, plainAnswer, runCommand, tookItBack } from './pullGates.js';
 import { edited, sourceOf, trusted } from './pullText.js';
 import { EARLIER, MARK, welcome } from './texts.js';
+import { isOlder } from './wants.js';
 
 /**
  * What people did in Jira, carried into FlightDeck. Every action goes through the same engine as the app, as
@@ -169,7 +170,10 @@ export async function pullIssue(d: PullDeps, key: string, updated: string, joine
   let link = known;
   if (!link) {
     // Made by FlightDeck, but the answer never arrived. A label that already has its item is a copy a person made.
-    const mine = await linkByLabels(d.db, issue.labels);
+    const labelled = await linkByLabels(d.db, issue.labels);
+    const its = labelled && (await findRequest(d.db, labelled.request_id));
+    // Older than the request: the label is of an earlier one with that number, so it says nothing here.
+    const mine = its && isOlder(its, issue.created) ? null : labelled;
     if (mine && mine.issue_key === null) {
       await patchLink(d.db, mine.id, { issue_key: key, text_unread: true, making_at: null });
       link = await linkByKey(d.db, key);
