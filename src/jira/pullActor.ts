@@ -1,6 +1,7 @@
 import type { Db } from '../db/db.js';
-import { Refused, type Actor } from '../delivery/deliveryRules.js';
+import { can, isAsker, Refused, type Actor, type AskedBy } from '../delivery/deliveryRules.js';
 import type { Engine, Log } from '../delivery/engine.js';
+import { personSays } from '../delivery/say.js';
 import { toAdf } from './adf.js';
 import type { JiraClient, JiraPerson } from './jiraClient.js';
 import { linkedPerson, markComment, setDirty, type LinkRow } from './jiraRepo.js';
@@ -31,6 +32,18 @@ export async function reply(d: PullDeps, key: string, link: LinkRow | null, text
   if (last?.text.trim() === body.trim()) return;
   const id = await d.jira.comment(key, toAdf(body));
   if (link) await markComment(d.db, id, link.id);
+}
+
+/** A line in the case file for something in Jira that changed nothing here. Agents do not read it. */
+export async function record(d: PullDeps, requestId: string, who: Actor, kind: string, text: string, data: Record<string, unknown>): Promise<void> {
+  await personSays(d.db, { id: requestId }, who, 'NOTE', text, { kind, to: 'people', tellJira: false, data: { ...data, heard: false } });
+  d.engine.changed(requestId);
+}
+
+/** The person who asked, or a product owner, may say what is asked for: the same rule as in the engine. */
+export const mayChange = (who: Actor, r: AskedBy): boolean => isAsker(who, r) || can(who, 'gate.H1');
+export function assertMayChange(who: Actor, r: AskedBy): void {
+  if (!mayChange(who, r)) throw new Refused('forbidden', 'Only the person who asked, or a product owner, can change what was asked. Write it in a comment instead.');
 }
 
 /** Runs a person's action. A refusal becomes a reply, and the item is put right by the next push. */

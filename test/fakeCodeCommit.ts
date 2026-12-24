@@ -46,10 +46,10 @@ export function fakeCodeCommit(pageSize = 2): FakeCodeCommit {
     if (!r) throw no('RepositoryDoesNotExistException');
     return r;
   };
-  const add = (r: Repo, branch: string, parent: string | undefined, message: string, files: readonly [string, Uint8Array][]): string => {
+  const add = (r: Repo, branch: string, parent: string | undefined, message: string, files: readonly [string, Uint8Array][], gone: readonly string[] = []): string => {
     n += 1;
     const id = `c${n}`;
-    r.commits.set(id, { parent, message, files: new Map([...(parent ? (r.commits.get(parent)?.files ?? []) : []), ...files]) });
+    r.commits.set(id, { parent, message, files: new Map([...(parent ? (r.commits.get(parent)?.files ?? []) : []), ...files].filter(([p]) => !gone.includes(p))) });
     r.branches.set(branch, id);
     return id;
   };
@@ -77,14 +77,16 @@ export function fakeCodeCommit(pageSize = 2): FakeCodeCommit {
       if (head !== i.parentCommitId) throw no('ParentCommitIdOutdatedException');
       const files = (i.putFiles as { filePath: string; fileContent: Uint8Array }[]).map((f): [string, Uint8Array] => [f.filePath, f.fileContent]);
       const before = head ? r.commits.get(head)?.files : undefined;
-      if (before && files.every(([p, c]) => Buffer.compare(before.get(p) ?? Buffer.alloc(0), c) === 0)) throw no('NoChangeException');
-      return { commitId: add(r, String(i.branchName), head, String(i.commitMessage), files) };
+      const gone = ((i.deleteFiles ?? []) as { filePath: string }[]).map((f) => f.filePath);
+      if (before && gone.length === 0 && files.every(([p, c]) => Buffer.compare(before.get(p) ?? Buffer.alloc(0), c) === 0)) throw no('NoChangeException');
+      return { commitId: add(r, String(i.branchName), head, String(i.commitMessage), files, gone) };
     },
     GetCommitCommand: (i) => ({ commit: { message: repoOf(i).commits.get(String(i.commitId))?.message } }),
     GetDifferencesCommand: (i) => {
-      const all = [...(repoOf(i).commits.get(String(i.afterCommitSpecifier))?.files.keys() ?? [])];
+      const before = repoOf(i).commits.get(String(i.beforeCommitSpecifier ?? ''))?.files;
+      const all = [...(repoOf(i).commits.get(String(i.afterCommitSpecifier))?.files ?? [])].filter(([p, c]) => !before || Buffer.compare(before.get(p) ?? Buffer.alloc(0), c) !== 0).map(([p]) => p);
       const from = Number(i.NextToken ?? 0);
-      return { differences: all.slice(from, from + pageSize).map((path) => ({ afterBlob: { path } })), ...(from + pageSize < all.length ? { NextToken: String(from + pageSize) } : {}) };
+      return { differences: all.slice(from, from + pageSize).map((path) => ({ changeType: before?.has(path) ? 'M' : 'A', afterBlob: { path } })), ...(from + pageSize < all.length ? { NextToken: String(from + pageSize) } : {}) };
     },
     GetFileCommand: (i) => {
       const fileContent = repoOf(i).commits.get(String(i.commitSpecifier))?.files.get(String(i.filePath));
@@ -98,6 +100,15 @@ export function fakeCodeCommit(pageSize = 2): FakeCodeCommit {
       const line = (from: string | undefined): string[] => (from ? [from, ...line(r.commits.get(from)?.parent)] : []);
       const base = line(r.branches.get(String(i.destinationCommitSpecifier)));
       return { mergeable: true, baseCommitId: line(String(i.sourceCommitSpecifier)).find((c) => base.includes(c)) };
+    },
+    MergePullRequestByThreeWayCommand: (i) => {
+      const p = pulls.get(String(i.pullRequestId));
+      const r = repoOf(i);
+      if (!p) throw no('PullRequestDoesNotExistException');
+      const files = r.commits.get(r.branches.get(p.source.replace('refs/heads/', '')) ?? '')?.files ?? new Map();
+      add(r, p.target, r.branches.get(p.target), String(i.commitMessage), [...files]);
+      pulls.delete(String(i.pullRequestId));
+      return {};
     },
     CreatePullRequestCommand: (i) => {
       // AWS's own limits.

@@ -7,92 +7,97 @@ flowchart LR
   P[People in the app<br/>Vercel] -->|REST, bearer token| API[FlightDeck API<br/>Render, this repo]
   J[People in Jira] <-->|two-way sync| API
   API --> DB[(Neon Postgres)]
-  API -->|one job at a time| O[Open WebUI<br/>FlightDeck’s agents]
+  API -->|one job at a time| O[Open WebUI<br/>FlightDeck’s agents and subagents]
   API -->|questions about TLE’s code| M[Project memory<br/>MCP server]
-  API -.->|optional: make repositories,<br/>read files, pull requests| G[GitHub or<br/>AWS CodeCommit]
+  API -.->|optional: repositories, branches,<br/>pull requests| G[GitHub or<br/>AWS CodeCommit]
   API -.->|optional: plain GETs| T[Test sites]
 ```
 
 Dotted lines are off until somebody sets them up ([runbook.md](runbook.md)).
 
+## One flow, two ways to fill it
+
+The screens, the fifteen steps and the seven gates come from the FlightDeck demo. This server runs the same flow with
+real agents and answers in the same shapes, so the app has one set of screens. The super admin’s switch “Demo data”
+decides what fills them: made-up data in the browser, or this server.
+
+The steps are `STEP_INFO` in `deliveryRules.ts` here and `STEPS` in `src/domain/pipeline.ts` in the app. **Keep the two in
+step.**
+
+| Step | Who works | What comes out | Then |
+|---|---|---|---|
+| Capture | Intake | A change split into needs, a bug report, or an answer | **H0** the person who asked ticks what to take up |
+| Research | Requirements | The write-up: problem, owner, size, projects | **H1** product owner: open, merge or close |
+| Specs | Specs & Architect, UX/UI, Testing | BRD, mockup, tech spec with stories, test plan, hidden tests | **H2** product owner and tech lead; the stories go to Jira |
+| Branch | AWS DevOps, Context Agent | Story branch with the spec pack and `context.md` | **H3** a developer: `/agent build`, or builds it by hand |
+| Build | Coding | Code and unit tests, scan summary, pull request | **H4** a reviewer who did not build it |
+| Test | Testing | Evidence against the hidden tests, “how to check it” guide | **H5** QA, and the person who asked |
+| | | | **H6** developer and manager |
+| Release | AWS DevOps | Release notes, steps to go live, the way back | A person says that it is live; the request closes |
+
+A bug skips the write-up and the spec: Testing traces it, and it goes straight to a `fix/` branch.
+
 ## The parts
 
 | Folder | What it holds |
 |---|---|
-| `src/delivery/` | The delivery pipeline: the engine (Flight Control), the five delivery agents, every change people can make, its API. |
+| `src/delivery/` | The pipeline. `engine.ts` is Flight Control; `actions.ts` is everything a person can do; `jobs/` has one file for each stretch of steps; `view.ts` puts it all in the app’s shapes. |
 | `src/jira/` | The two-way link with one Jira project ([jira.md](jira.md)). |
 | `src/checks/` | The smoke and load tests of a running site ([testing.md](testing.md)). |
-| `src/radar/` | The Opportunity Radar: its agents, automations and business context. Also the clients for Open WebUI and project memory that delivery uses. |
+| `src/radar/` | The Opportunity Radar. Also the clients for Open WebUI and project memory that the pipeline uses. |
 | `src/auth/`, `src/users/`, `src/admin/` | Sign-in, seats, accounts, audit log. |
 | `src/db/`, `migrations/` | Postgres access and the schema. Migrations run in order at every start. |
-| `src/cli/`, `scripts/` | Commands (`npm run …`). |
-
-## A request, from first message to released
-
-```mermaid
-stateDiagram-v2
-  [*] --> analyse
-  analyse --> clarify: something is missing,<br/>or it was asked before
-  clarify --> analyse: answered
-  clarify --> cancelled: “it is the same”
-  analyse --> brd_review
-  brd_review --> analyse: changes asked
-  brd_review --> interview: needs a design
-  brd_review --> plan: small change
-  interview --> design --> design_review
-  design_review --> design: changes asked
-  design_review --> plan
-  plan --> test_plan --> release_plan --> build
-  build --> release: every story is done
-  release --> build: stories sent back
-  release --> done: QA accepts
-```
-
-The names are the `Stage` values in `deliveryRules.ts`, which also says who may do what. Agents act in `analyse`,
-`interview`, `design`, `plan`, `test_plan` and `release_plan`, and in `build` when a developer asks for code.
-Everything else waits for a person.
 
 ## Four rules the code keeps
 
-1. **One way in.** Every change goes through `changes.ts`, `crewChanges.ts` or `goBack.ts`: the app’s buttons, a comment in Jira
-   and an agent’s result alike. Each is one database transaction with the request locked.
-2. **The history is the truth.** Each change writes its line in `delivery_events` in the same transaction. The
-   lifecycle (when each stage began, how long it took, who moved it on) is worked out from those lines.
+1. **One way in.** The app’s buttons and a comment in Jira both call `actions.ts`. Each action is one database
+   transaction with the request locked.
+2. **The case file is the truth.** Each change writes its message in `delivery_events` in the same transaction.
 3. **The model proposes, code decides.** An agent’s answer is checked by a schema and by rules before it is used. A
    refused answer goes back with the reasons, three tries in all. Documents are put together by code.
-4. **People hold the gates.** Nobody approves their own request, their own code request or their own release.
-   Whoever may take a decision may take it back (`goBack.ts`), until a planned story is finished. What came after it is set
-   aside, never erased: documents become *superseded*, stories *removed*, and the design decisions people made are kept.
+4. **People hold the gates.** Nobody approves what they built, one person never gives both signatures, and a decision
+   can be taken back until a change is merged (`takeBack` in `actions.ts`). What came after it is set aside, not erased.
 
 ## Jobs
 
-`engine.ts` runs agent jobs, three at a time. A job claims its request with a token, says it is alive every minute,
-and hands in its answer only if the request is still where it was. An answer that comes too late is kept on record
-and not used. A job silent for five minutes is taken back and counts as a failed try. After three failed tries it
-stops, says why, and waits for “Try again”. A server that shuts down gives its jobs back at once.
+`engine.ts` runs agent jobs, three at a time. A job claims its request with a token, says it is alive every minute, and
+hands in its answer only if the request is still where it was. An answer that comes too late is kept on record and not
+used. A job silent for five minutes is taken back. After three failed tries it stops and says why; Resume tries again.
+
+When code goes back to Build, only the stories with something to fix are written again. The Coding agent starts from their
+files as they stand now and sends only what it changes; the rest stays. Of a file two stories wrote, the newest version
+counts. Code that is not merged yet can be read with the same tools as the repository (`lay` in `jobs/job.ts`).
+
+Before each job the Cost Meter (`money.ts`) looks whether the agent is paused or at its daily ceiling, and whether the
+request or its department ran out of budget. A budget nobody set limits nothing. Cost is tokens at ₹175 a million.
 
 ## The data
 
 | Table | What it keeps |
 |---|---|
-| `delivery_requests` | One row a request: what was asked, its stage, the decisions, whether an agent is on it. |
-| `delivery_events` | Everything that ever happened, by whom, in the app or in Jira. |
-| `delivery_questions` | Rounds of questions and their answers. |
-| `delivery_documents` | BRD, mockup, architecture, test plan, release plan; every version. `data` holds the hidden tests and never leaves the server. |
+| `delivery_requests` | One row a request: what was asked, its step, the signatures on the open gate, what the agents worked out (`facts`). |
+| `delivery_events` | The case file: every message, from whom to whom, in the app or in Jira. |
+| `delivery_audit` | The black box: what people did, what was refused, what the PII Shield removed. |
+| `delivery_questions` | What an agent asked one role, and the answer. |
+| `delivery_documents` | Every version of everything an agent made. |
 | `delivery_stories`, `delivery_code` | The stories, and every version of the code for each with its verdict. |
-| `delivery_checks` | Smoke and load test results. |
-| `delivery_runs` | Every agent job: the prompt, the answer, what it read and what it looked up. |
-| `delivery_projects`, `delivery_project_notes` | New projects: where each one’s code lives, and what happened to it ([code-homes.md](code-homes.md)). |
+| `delivery_runs` | Every call of an agent or subagent: prompt, answer, look-ups, tokens, cost. |
+| `floor_settings` | Agents on pause, ceilings, budgets. |
+| `repo_context` | The Context Agent’s page about each repository. |
+| `delivery_projects`, `delivery_project_notes` | New projects and where their code lives ([code-homes.md](code-homes.md)). |
 | `jira_*` | Which item is which, what was last seen there, who is who. |
 
 ## Safety
 
 - Keys stay on the server. The browser gets a session token and nothing else.
-- Text from outside (requests, files, Jira, code) goes to an agent inside marked blocks it is told not to obey, and
-  what comes back is checked. Mockups are stripped to plain page elements.
+- Text from outside (requests, Jira, code) goes to an agent inside marked blocks it is told not to obey, and what comes
+  back is checked. Mockups are stripped to plain page elements.
 - Emails, phone numbers, Aadhaar and PAN are removed before anything is saved or sent to an agent.
-- Generated code is never run on this server. It is text until a person puts it in a repository.
-- The hidden tests are shown to QA, the Head of Technology and Security only, never go to Jira, and never to the
-  Coding agent.
-- The agents run on Gemini through TLE’s Open WebUI, so what they read leaves India. The plan to move them to a
-  model in an Indian region is open.
+- Generated code is never run on this server.
+- **Walls** (`WALL` in `deliveryRules.ts`): hidden tests go to QA, the Head of Technology and Security only, never to
+  Jira and never to the Coding agent. The Coding agent’s notes stay in the build lane. Requesters and product owners see
+  no code. What a seat may not see is not sent.
+- The super admin acts in a seat (`X-FlightDeck-Seat`). It counts as that seat, and the log says who it was. The header
+  does nothing for anybody else.
+- The agents run on Gemini through TLE’s Open WebUI, so what they read leaves India. The plan to move them to a model in
+  an Indian region is open.

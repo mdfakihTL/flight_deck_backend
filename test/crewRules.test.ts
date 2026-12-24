@@ -3,14 +3,13 @@ import { loadConfig } from '../src/config.js';
 import { loadWords, percentile, runLoad, runSmoke, smokeWords } from '../src/checks/run.js';
 import { createGitHubHost } from '../src/delivery/githubHome.js';
 import { codeProblems, readFilesOf, type CodeChange, type CodeFile } from '../src/delivery/coder.js';
-import { branchOf, releasePlanProblems, ReleasePlanSchema } from '../src/delivery/devops.js';
-import type { Analysis } from '../src/delivery/poa.js';
+import { releasePlanProblems, ReleasePlanSchema } from '../src/delivery/devops.js';
+import type { Analysis } from '../src/delivery/specs.js';
 import type { StoryRow } from '../src/delivery/deliveryRepo.js';
 import { isPrivate, isTestFile } from '../src/delivery/repoRules.js';
 import { ALIKE, likeness, wordsOf } from '../src/delivery/similar.js';
 import { codeCheckProblems, feedbackFrom, isInFile, judge, testPlanProblems, TestPlanSchema, type TestCase } from '../src/delivery/tester.js';
-import { storiesNamed } from '../src/jira/pullCrew.js';
-import { analysis, releasePlan, testPlan } from './deliveryFakes.js';
+import { brd as analysis, releasePlan, testPlan } from './deliveryFakes.js';
 
 const story = (over: Partial<StoryRow> = {}): StoryRow => ({ ref: 'S1', title: 'Send the reminder', status: 'doing', detail: { acceptance: ['It is sent'], requirements: ['R1'] }, ...over }) as StoryRow;
 const file = (path: string, content: string, action: CodeFile['action'] = 'new'): CodeFile => ({ path, content, action });
@@ -146,9 +145,8 @@ describe('what the AWS DevOps agent may plan', () => {
     expect(said({ cost: 'Runs in us-east-1' })).toMatch(/keeps its data in India/);
     expect(said({ cost: 'Runs in ap-south-1' })).toBe('');
     expect(said({ summary: 'The queue has been created.' })).toMatch(/no access to AWS/);
-    expect(said({ database: [] })).toMatch(/BRD adds a table/);
-    expect(releasePlanProblems(plan, { ...a, fence: { ...a.fence, new_table: false, new_column: false } }).join()).toMatch(/no new table or column/);
-    expect(branchOf('REQ-1001', 'S2')).toBe('feature/REQ-1001-S2');
+    expect(said({ database: [{ step: 'Add a table', undo: 'Drop it' }] })).toMatch(/no new table or column/);
+    expect(releasePlanProblems(plan, { fence: { ...a.fence, new_table: true } }).join()).toMatch(/BRD adds a table/);
   });
 });
 
@@ -209,7 +207,8 @@ describe('the link to GitHub', () => {
     });
     return { host, calls };
   };
-  const change = { branch: 'feature/REQ-1001-S1', commit: 'base1', title: 'S1', body: 'b', message: 'feat(REQ-1001): S1 Send the reminder', files: [file('src/a.ts', 'x\n')] };
+  const change = { branch: 'feature/REQ-1001-S1', from: 'base1', message: 'feat(REQ-1001): S1 Send the reminder', files: [file('src/a.ts', 'x\n')] };
+  const pull = { branch: 'feature/REQ-1001-S1', title: 'S1', body: 'b', draft: true };
   const writes = { 'POST /git/trees': { sha: 'tree1' }, 'POST /git/commits': { sha: 'commit1' }, 'POST /git/refs': {}, 'POST /pulls': { html_url: 'https://github.com/tle/alumni/pull/1' }, 'GET /pulls?state=open&head=tle%3Afeature%2FREQ-1001-S1': [] };
 
   it('lists and reads source files, not pictures or packages', async () => {
@@ -229,31 +228,53 @@ describe('the link to GitHub', () => {
     expect(await host.read('gone.ts', 'c1')).toBeNull();
   });
 
-  it('opens one draft on a branch of its own, and never forces', async () => {
+  it('works on a branch of its own and opens one pull request, and never forces', async () => {
     const { host, calls } = github(writes);
-    expect(await host.propose(change)).toBe('https://github.com/tle/alumni/pull/1');
+    await host.commit(change);
+    expect(await host.openPull(pull)).toBe('https://github.com/tle/alumni/pull/1');
     expect(calls.find((c) => c.path === '/git/refs')?.body).toEqual({ ref: 'refs/heads/feature/REQ-1001-S1', sha: 'commit1' });
     expect(calls.find((c) => c.path === '/pulls')?.body).toMatchObject({ draft: true, base: 'main', head: 'feature/REQ-1001-S1' });
-    await expect(host.propose({ ...change, branch: 'main' })).rejects.toThrow(/never writes to the base branch/);
+    await expect(host.commit({ ...change, branch: 'main' })).rejects.toThrow(/never writes to the base branch/);
   });
 
-  it('adds to the pull request that is open already', async () => {
+  it('adds to its own branch and to the pull request that is open already', async () => {
     const { host, calls } = github({
       ...writes, 'GET /git/ref/heads/feature/REQ-1001-S1': { object: { sha: 'old1' } }, 'PATCH /git/refs/heads/feature/REQ-1001-S1': {},
-      'GET /git/commits/old1': { message: 'feat(REQ-1001): S1 Send the reminder' },
-      'GET /pulls?state=open&head=tle%3Afeature%2FREQ-1001-S1': [{ html_url: 'https://github.com/tle/alumni/pull/9' }],
+      'GET /git/commits/old1': { message: 'chore(REQ-1001): spec pack\n\nMade-by: FlightDeck' }, 'GET /contents/.pipeline/a.md?ref=old1': { type: 'file', size: 1, content: '' },
+      'GET /pulls?state=open&head=tle%3Afeature%2FREQ-1001-S1': [{ html_url: 'https://github.com/tle/alumni/pull/9', number: 9 }], 'PUT /pulls/9/merge': {}, 'GET /compare/main...old1': { ahead_by: 1 },
     });
-    expect(await host.propose(change)).toBe('https://github.com/tle/alumni/pull/9');
+    expect(await host.commit({ ...change, remove: ['.pipeline/a.md', '.pipeline/gone.md'] })).toBe('commit1');
+    expect(calls.find((c) => c.path === '/git/trees')?.body?.tree).toEqual([{ path: 'src/a.ts', mode: '100644', type: 'blob', content: 'x\n' }, { path: '.pipeline/a.md', mode: '100644', type: 'blob', sha: null }]);
+    expect(await host.openPull(pull)).toBe('https://github.com/tle/alumni/pull/9');
     expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ sha: 'commit1', force: false });
+    await host.merge(change.branch, 'old1', 'REQ-1001: S1');
+    expect(calls.at(-1)).toMatchObject({ method: 'PUT', path: '/pulls/9/merge', body: { sha: 'old1' } });
+    await expect(host.merge(change.branch, 'seen-before', 'x')).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('reads what somebody pushed by hand, without the spec pack and without secrets', async () => {
+    const { host } = github({
+      'GET /git/ref/heads/feature/x': { object: { sha: 'h1' } }, 'GET /compare/main...h1': { files: [{ filename: 'src/a.ts', status: 'added' }, { filename: '.pipeline/REQ-1/prd.md', status: 'added' }, { filename: '.env', status: 'added' }, { filename: 'old.ts', status: 'removed' }] },
+      'GET /contents/src/a.ts?ref=h1': { type: 'file', size: 5, content: Buffer.from('hello').toString('base64') },
+    });
+    expect(await host.changes('feature/x')).toEqual({ head: 'h1', files: [{ action: 'new', path: 'src/a.ts', content: 'hello' }], unread: [{ path: '.env', secret: true }] });
+    expect(await host.changes('nope')).toBeNull();
   });
 
   it('writes over nobody: not over people’s commits, and not over a file it takes for new', async () => {
-    const branch = { 'GET /git/ref/heads/feature/REQ-1001-S1': { object: { sha: 'old1' } }, 'GET /git/commits/old1': { message: 'fix the total' } };
+    const branch = { 'GET /git/ref/heads/feature/REQ-1001-S1': { object: { sha: 'old1' } }, 'GET /git/commits/old1': { message: 'fix(REQ-1001): the total' } };
     const mine = github({ ...writes, ...branch });
-    await expect(mine.host.propose(change)).rejects.toThrow(/People have worked on the branch/);
+    await expect(mine.host.commit(change)).rejects.toThrow(/People have worked on the branch/);
     const taken = github({ ...writes, 'GET /contents/src/a.ts?ref=base1': { type: 'file', size: 1, content: '' } });
-    await expect(taken.host.propose(change)).rejects.toThrow(/src\/a\.ts is in the repository already/);
+    await expect(taken.host.commit(change)).rejects.toThrow(/src\/a\.ts is in the repository already/);
     expect([...mine.calls, ...taken.calls].filter((c) => c.method !== 'GET')).toEqual([]);
+  });
+
+  it('says why GitHub would not merge', async () => {
+    const { host } = github({ 'GET /git/ref/heads/feature/REQ-1001-S1': { object: { sha: 'h1' } }, 'GET /pulls?state=open&head=tle%3Afeature%2FREQ-1001-S1': [{ number: 9 }], 'PUT /pulls/9/merge': new Response('{"message":"Review required"}', { status: 405 }) });
+    await expect(host.merge('feature/REQ-1001-S1', 'h1', 'm')).rejects.toThrow(/would not merge it: Review required/);
+    // Merged already, by us before something broke or by a person: fine.
+    await github({ 'GET /compare/main...h1': { ahead_by: 0 } }).host.merge('feature/REQ-1001-S1', 'h1', 'm');
   });
 
   it.each([[401, /Check GITHUB_TOKEN/], [403, /may not do this/], [500, /HTTP 500/]])('says in plain words what GitHub refused: %i', async (status, words) => {
@@ -285,10 +306,4 @@ describe('settings for code and test sites', () => {
     expect(() => loadConfig({ ...env, NODE_ENV: 'production', CHECK_TARGETS: 'http://localhost:8080' })).toThrow(/CHECK_TARGETS/);
     for (const bad of ['http://uat.example', 'uat.example', 'https://uat.example/path', 'https://me:x@uat.example']) expect(() => loadConfig({ ...env, CHECK_TARGETS: bad })).toThrow(/CHECK_TARGETS/);
   });
-});
-
-it('reads which stories a Jira comment sends back, by their id or their item', () => {
-  const known = new Map([['S1', 'S1'], ['FDT-7', 'S2']]);
-  expect(storiesNamed('S1, fdt-7: The total is wrong', known)).toEqual({ refs: ['S1', 'S2'], note: 'The total is wrong' });
-  expect(storiesNamed('The total is wrong', known)).toEqual({ refs: [], note: 'The total is wrong' });
 });

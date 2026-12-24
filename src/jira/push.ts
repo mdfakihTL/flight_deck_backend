@@ -1,5 +1,5 @@
 import type { Db } from '../db/db.js';
-import { findRequest, listDocs, listQuestions, listStories, type RequestRow, type StoryRow } from '../delivery/deliveryRepo.js';
+import { findRequest, listDocs, listEvents, listQuestions, listStories, type RequestRow, type StoryRow } from '../delivery/deliveryRepo.js';
 import { isOver } from '../delivery/deliveryRules.js';
 import type { Log } from '../delivery/engine.js';
 import { UpstreamError } from '../radar/upstream.js';
@@ -11,9 +11,9 @@ import { MARK, rootText } from './texts.js';
 import { allWants, labelOf, type Want } from './wants.js';
 
 /**
- * Makes Jira show what the request is now: the epic, one item for every question round and approval, and the
- * stories, each with its text, files and status. It works out what should be there and changes only what is
- * not, so running it twice does nothing the second time and a half-finished run is simply finished later.
+ * Makes Jira show what the request is now: the epic, one item for every gate and every question, and
+ * the stories, each with its text, files and status. It works out what should be there and changes only what is not,
+ * so running it twice does nothing the second time and a half-finished run is simply finished later.
  * It only ever notes what it wrote itself, and looks at an item before it writes over it: what a person did there
  * meanwhile stays, for the next pull to read.
  */
@@ -43,6 +43,8 @@ class NotYet extends Error {
 }
 
 const MAX_LINES = 25;
+/** The gates' items are worked out from the history: all of it. */
+const ALL_EVENTS = 5_000;
 /** Jira refuses a long description: the whole text first, then as much as surely fits. */
 const SIZES = [90_000, 30_000] as const;
 /** Jira's search can take this long to show a new item. Until then, not found does not mean not made. */
@@ -196,8 +198,8 @@ async function pushWant(d: Pushing, r: RequestRow, root: LinkRow, project: JiraP
     if (sent.has(f.name)) continue;
     await piece(d, f.name, async () => markFile(d.db, link.id, { direction: 'out', name: f.name, jira_id: await d.jira.attach(key, f.name, f.type, f.bytes()) }));
   }
-  // "Rejected" on what was approved or done says the opposite. A round of questions, or a cancelled request, may end either way.
-  const saysNo = w.status === 'done' && endedUndone(link) && r.stage !== 'cancelled' && w.role !== 'questions' && w.role !== 'design_questions';
+  // "Rejected" on what was approved or done says the opposite. A question, or a request that was stopped, may end either way.
+  const saysNo = w.status === 'done' && endedUndone(link) && r.stage !== 'not_taken' && w.role !== 'questions';
   if (w.cancelled ? !endedUndone(link) : saysNo || !w.fine.includes(link.category)) await moveTo(d, link, key, w.status, w.cancelled);
 }
 
@@ -218,7 +220,7 @@ async function pushRoot(d: Pushing, r: RequestRow, project: JiraProject, links: 
   if (key === null) return null;
   const at = key;
   const status: Category = isOver(r.stage) ? 'done' : 'indeterminate';
-  const cancelled = r.stage === 'cancelled';
+  const cancelled = r.stage === 'not_taken';
   if (link.category !== status || (status === 'done' && endedUndone(link) !== cancelled)) await piece(d, at, () => moveTo(d, link, at, status, cancelled));
   return { ...link, issue_key: at };
 }
@@ -264,7 +266,7 @@ export async function pushRequest(deps: PushDeps, project: JiraProject, id: stri
   const root = await pushRoot(d, r, project, links);
   if (root && !root.gone) {
     const stories = await listStories(d.db, id);
-    const wants = allWants(r, { questions: await listQuestions(d.db, id, true), docs: await listDocs(d.db, id), stories, links }, d.urlOf(id));
+    const wants = allWants(r, { questions: await listQuestions(d.db, id, true), docs: await listDocs(d.db, id), stories, events: await listEvents(d.db, id, ALL_EVENTS), links }, d.urlOf(id));
     for (const w of wants) await piece(d, w.summary, () => pushWant(d, r, root, project, links, w));
     await piece(d, 'Links between stories', () => pushDependencies(d, stories, id));
     await piece(d, 'Comments', () => pushLines(d, r, root));

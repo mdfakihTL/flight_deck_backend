@@ -3,28 +3,28 @@ import type { Db, Queryable } from '../db/db.js';
 import type { OpenWebUIClient } from '../radar/openWebUI.js';
 import type { ProjectMemoryClient } from '../radar/projectMemory.js';
 import { UpstreamError } from '../radar/upstream.js';
+import * as act from './actions.js';
 import { AgentAnswerError } from './askAgent.js';
-import * as changes from './changes.js';
 import type { CodeHomes, CodeHost } from './codeHost.js';
-import { CODER, type CodeFile } from './coder.js';
+import type { CodeFile } from './coder.js';
 import { copiedFrom } from './copiedCode.js';
-import * as crew from './crewChanges.js';
-import { addEvent, beatJob, claimJob, findRequest, insertRun, listIdle, listQuestions, openQuestions, patchRequest, releaseJobs, runsToday, type NewRun, type RequestRow } from './deliveryRepo.js';
-import { AGENT_STAGES, JOB_BEAT_MS, MAX_ATTEMPTS, MAX_RUNS_A_DAY, Refused, STALE_JOB_MS, type Actor, type StoryStatus } from './deliveryRules.js';
-import { gather, type Gathered } from './gather.js';
-import { goBack, type GivenBack } from './goBack.js';
-import { jobFor } from './jobs.js';
-import { agentName, type Job } from './jobTools.js';
+import { beatJob, claimJob, findRequest, insertRun, listIdle, listQuestions, openQuestions, patchRequest, releaseJobs, runsToday, type RequestRow } from './deliveryRepo.js';
+import { AGENT_STAGES, JOB_BEAT_MS, MAX_ATTEMPTS, MAX_RUNS_A_DAY, Refused, STALE_JOB_MS, type Actor, type AgentId, type Stage, type StoryStatus } from './deliveryRules.js';
+import { gather, NOTHING_READ, type Gathered } from './gather.js';
+import { jobFor } from './jobs/index.js';
+import type { Job } from './jobs/job.js';
 import type { Look } from './looks.js';
-import { isOpening, openPull } from './pulls.js';
-import { makeRepository, placeOf, reachable, repositoryFirst, type CodePlaces, type GivenRepository, type Place } from './repository.js';
+import { metered, type Meter } from './meter.js';
+import { blockerFor, costOf, floorSettings, spendNow, type Blocker } from './money.js';
+import { placeOf, reachable, type CodePlaces } from './repository.js';
+import { agentName, agentSays, controlSays } from './say.js';
 import { runnersFor } from './tools/runners.js';
 import { createToolbox, type Toolbox } from './tools/toolbox.js';
 import { withTools } from './tools/withTools.js';
 
 /**
- * Flight Control for delivery: the one place a request moves. People's actions go through changes.ts, agents'
- * jobs run here, a few at a time, and every committed change is announced so Jira can follow. Plain rules, no AI.
+ * Flight Control: the one place a request moves. People's actions go through actions.ts, agents' jobs run here, a few
+ * at a time, and every committed change is announced so Jira can follow. Plain rules, no AI.
  */
 
 export interface Log {
@@ -41,8 +41,6 @@ export interface EngineDeps {
   host?: CodeHost;
   /** Where new projects can get a repository of their own. */
   homes?: CodeHomes;
-  /** The test sites whose last smoke test has to pass before a result is accepted. */
-  checkTargets?: readonly string[];
   /** How TLE's applications look, for mockups. Unset: they are plain sketches. */
   looks?: () => Promise<readonly Look[]>;
   log: Log;
@@ -52,49 +50,35 @@ export interface EngineDeps {
 }
 
 export interface Engine {
-  raise: (actor: Actor, given: changes.GivenRaise) => Promise<{ request: RequestRow; created: boolean }>;
-  answer: (id: string, actor: Actor, given: changes.GivenAnswers) => Promise<void>;
-  decide: (id: string, actor: Actor, given: changes.GivenDecision) => Promise<void>;
-  /** Takes an approval back: the request waits for that decision again. */
-  goBack: (id: string, actor: Actor, given: GivenBack) => Promise<void>;
-  hold: (id: string, actor: Actor, on: boolean, reason?: string) => Promise<void>;
-  cancel: (id: string, actor: Actor, reason: string) => Promise<void>;
-  reopen: (id: string, actor: Actor) => Promise<void>;
-  retry: (id: string, actor: Actor) => Promise<void>;
-  comment: (id: string, actor: Actor, text: string) => Promise<void>;
-  changeSource: (id: string, actor: Actor, given: { title: string; source: string }) => Promise<'read_again' | 'recorded'>;
-  moveStory: (id: string, actor: Actor, ref: string, status: StoryStatus) => Promise<void>;
-  /** Its item in Jira is gone (true), or there again. */
-  storyAway: (id: string, actor: Actor, ref: string, away: boolean) => Promise<void>;
-  renameStory: (id: string, actor: Actor, ref: string, title: string) => Promise<void>;
-  addStory: (id: string, actor: Actor, s: { ref: string; title: string; description: string; status: StoryStatus }) => Promise<void>;
-  askForCode: (id: string, actor: Actor, given: { refs: readonly string[]; note?: string }) => Promise<void>;
-  decideCode: (id: string, actor: Actor, given: crew.GivenReview) => Promise<void>;
-  /** Takes the approval of a story's code back. */
-  undoCode: (id: string, actor: Actor, given: crew.GivenUndo) => Promise<void>;
-  stopCode: (id: string, actor: Actor, ref: string) => Promise<void>;
-  openPull: (id: string, actor: Actor, ref: string) => Promise<string>;
-  makeRepository: (id: string, actor: Actor, given: GivenRepository) => Promise<void>;
-  decideRelease: (id: string, actor: Actor, given: crew.GivenRelease) => Promise<void>;
-  saveCheckRun: (id: string, actor: Actor, c: crew.CheckRun) => Promise<void>;
-  /** A line in the history for something that changed nothing here. */
-  record: (id: string, actor: Actor, kind: string, text: string, data?: Record<string, unknown>) => Promise<void>;
-  /** Told after every committed change. */
+  raise: (who: Actor, given: act.GivenRaise) => Promise<{ request: RequestRow; created: boolean }>;
+  pick: (id: string, who: Actor, ids: readonly string[]) => Promise<void>;
+  decide: (id: string, who: Actor, given: act.GivenDecision) => Promise<void>;
+  answer: (id: string, who: Actor, text: string, since?: Date) => Promise<void>;
+  askBuild: (id: string, who: Actor) => Promise<void>;
+  confirmBuild: (id: string, who: Actor) => Promise<void>;
+  buildMyself: (id: string, who: Actor) => Promise<void>;
+  pushed: (id: string, who: Actor) => Promise<void>;
+  moveStory: (id: string, who: Actor, ref: string, status: Exclude<StoryStatus, 'removed'>) => Promise<void>;
+  hold: (id: string, who: Actor, on: boolean, reason?: string) => Promise<void>;
+  setAgents: (id: string, who: Actor, on: boolean) => Promise<void>;
+  cancel: (id: string, who: Actor, reason: string) => Promise<void>;
+  reopen: (id: string, who: Actor) => Promise<void>;
+  goBack: (id: string, who: Actor, given: { gate?: Stage; note?: string }) => Promise<void>;
+  comment: (id: string, who: Actor, text: string) => Promise<void>;
+  changeSource: (id: string, who: Actor, given: { title: string; source: string }) => Promise<'read_again' | 'recorded'>;
+  /** Any other change to a request, committed by the caller: whoever follows it is told. */
+  changed: (id: string) => void;
   onChange: (fn: (id: string) => void) => void;
   /** Starts the agent if one is due on this request. */
   kick: (id: string) => void;
-  /** Picks up requests an agent should be working on: after a restart, or a lost job. */
+  /** Picks up requests an agent should be working on: after a restart, a lost job, or a budget that was raised. */
   resumeWaiting: () => Promise<number>;
   /** Whether an agent is set up to do the work. */
   readonly connected: boolean;
-  /** The project a request is about, and the repository its code is in. */
-  place: (r: RequestRow) => Promise<Place>;
   /** The homes for code this server can reach. */
   readonly homes: ReturnType<typeof reachable>;
   /** Whether project memory is set up, and the repository for work on what TLE already has. */
   readonly reach: { memory: boolean; usual: string | null };
-  /** The requests with a job out or waiting for a free place. */
-  load: () => { running: string[]; waiting: string[]; places: number };
   /** When no job is running or waiting (for tests). */
   settle: () => Promise<void>;
   /** Shutdown: starts nothing more, and hands back the jobs that are out so the next server takes them at once. */
@@ -105,13 +89,25 @@ const MAX_PARALLEL = 3;
 const RETRY_DELAY_MS = 5_000;
 /** Why no agent may start on this request today, or null. */
 export function capReached(today: { all: number; person: number; request: number }): string | null {
-  if (today.request >= MAX_RUNS_A_DAY.request) return `The agents worked on this request ${MAX_RUNS_A_DAY.request} times today, which is the limit. It goes on tomorrow.`;
-  if (today.person >= MAX_RUNS_A_DAY.person) return `The agents did ${MAX_RUNS_A_DAY.person} jobs today for the person who asked, which is the limit. It goes on tomorrow.`;
-  return today.all >= MAX_RUNS_A_DAY.all ? `The agents did ${MAX_RUNS_A_DAY.all} jobs today, which is the limit. It goes on tomorrow.` : null;
+  if (today.request >= MAX_RUNS_A_DAY.request) return `The agents did ${MAX_RUNS_A_DAY.request} jobs on this request today, which is the daily ceiling. It goes on tomorrow.`;
+  if (today.person >= MAX_RUNS_A_DAY.person) return `The agents did ${MAX_RUNS_A_DAY.person} jobs today for the person who asked, which is the daily ceiling. It goes on tomorrow.`;
+  return today.all >= MAX_RUNS_A_DAY.all ? `The agents did ${MAX_RUNS_A_DAY.all} jobs today, which is the daily ceiling. It goes on tomorrow.` : null;
 }
 
 /** What a person may be told about a failure. Anything unexpected stays in the server's log. */
-const reasonFor = (e: unknown): string => (e instanceof UpstreamError || e instanceof AgentAnswerError ? e.message : 'Something went wrong on the server.');
+const reasonFor = (e: unknown): string => (e instanceof UpstreamError || e instanceof AgentAnswerError || e instanceof Refused ? e.message : 'Something went wrong on the server.');
+
+const thinkingLess = (chat: OpenWebUIClient): OpenWebUIClient => {
+  const { converse } = chat;
+  return {
+    listModels: chat.listModels,
+    chat: (model, prompt, opts) => chat.chat(model, prompt, { ...opts, effort: 'low' }),
+    ...(converse ? { converse: (model, messages, opts) => converse(model, messages, { ...opts, effort: 'low' }) } : {}),
+  };
+};
+
+/** Who may repeat code in an answer: the ones whose answer goes to people who read code. */
+const READS_CODE: ReadonlySet<AgentId> = new Set<AgentId>(['coding-engine', 'build-selfdiff', 'scan-explainer', 'testing']);
 
 export function createEngine(d: EngineDeps): Engine {
   const { db, log } = d;
@@ -129,15 +125,25 @@ export function createEngine(d: EngineDeps): Engine {
 
   const announce = (id: string): void => listeners.forEach((fn) => fn(id));
 
+  /** Why nothing may start now: the day's limit, an agent on pause, or money. */
+  async function blocked(r: RequestRow, job: Job): Promise<Blocker | null> {
+    const cap = capReached(await runsToday(db, r));
+    if (cap) return { kind: 'budget', reason: cap };
+    return blockerFor(await floorSettings(db), await spendNow(db, [r.id]), r, job.agent);
+  }
+
   /** One agent job on one request, from claim to committed result. True when there may be more to do. */
   async function runJob(id: string, chat: OpenWebUIClient): Promise<boolean> {
     const seen = await findRequest(db, id);
-    if (!seen || seen.on_hold || seen.attempts >= MAX_ATTEMPTS) return false;
+    if (!seen || seen.on_hold || !seen.agents_on || seen.attempts >= MAX_ATTEMPTS) return false;
     const due = await jobFor(db, seen);
-    if (!due || openQuestions(await listQuestions(db, id)).some((q) => q.stage === seen.stage)) return false;
-    const capped = capReached(await runsToday(db, seen));
-    if (capped) {
-      if (seen.last_error !== capped) await patchRequest(db, id, { last_error: capped });
+    if (!due || openQuestions(await listQuestions(db, id)).length > 0) return false;
+    const stop = await blocked(seen, due);
+    if (stop) {
+      if (stop.kind === 'budget' && seen.last_error !== stop.reason) {
+        await patchRequest(db, id, { last_error: stop.reason });
+        await controlSays(db, seen, 'HOLD', 'people', stop.reason, { kind: 'budget_hold', feed: { tone: 'warn', text: `${id} waits: ${stop.reason}` } });
+      }
       return false;
     }
     const token = randomUUID();
@@ -163,46 +169,63 @@ export function createEngine(d: EngineDeps): Engine {
     if (lost) {
       const error = 'The job went silent: the server stopped, or it hung.';
       const last = attempts >= MAX_ATTEMPTS;
-      await insertRun(tx, { requestId: seen.id, agent: due.agent, job: due.name, status: 'error', prompt: '', reply: '', tries: 1, durationMs: 0, memory: null, context: null, past: null, error });
       await patchRequest(tx, seen.id, { attempts, ...(last ? { last_error: error, busy_since: null, busy_token: null, jira_dirty: true } : {}) });
-      await addEvent(tx, seen.id, { kind: 'failed', actor: 'flight_control', tellJira: last, data: { job: due.name, attempt: attempts, silent: true }, text: `${agentName(due.agent)} went silent, so Flight Control took the job back.${last ? ' A person can press “Try again”.' : ' It starts over.'}` });
+      await controlSays(tx, seen, last ? 'ESCALATE' : 'NOTE', last ? 'people' : due.agent, `The ${agentName(due.agent)} went silent, so Flight Control took the job back.${last ? ' Press Resume to try again.' : ' It starts over.'}`, { kind: 'failed', tellJira: last });
       if (last) return null;
     }
-    // Somebody may have finished or stopped the story this was about since it was looked up.
+    // Somebody may have finished or stopped what this was about since it was looked up.
     const job = await jobFor(tx, got);
     if (!job) {
       await patchRequest(tx, seen.id, { busy_since: null, busy_token: null });
       return null;
     }
-    await addEvent(tx, seen.id, { kind: 'started', actor: 'agent', agentName: agentName(job.agent), text: job.starts, data: { job: job.name, attempt: attempts + 1 } });
+    if (attempts === 0) await agentSays(tx, got, job.agent, 'WORKING', job.starts, { kind: 'started', data: { job: job.name } });
     return { r: { ...got, attempts }, job };
   }
 
   async function finishJob(job: Job, r: RequestRow, token: string, chat: OpenWebUIClient): Promise<boolean> {
     const began = Date.now();
-    let got: Gathered | undefined;
-    let box: Toolbox | undefined;
-    const record = (over: Pick<NewRun, 'status' | 'prompt' | 'reply' | 'tries'> & { error?: string }): NewRun => ({
-      requestId: r.id, agent: job.agent, job: job.name, durationMs: Date.now() - began,
-      memory: got?.read.memory ?? null, context: got?.read.context ?? null, past: got?.read.past ?? null, tools: box?.used ?? [], ...over,
-    });
+    let got: Gathered = NOTHING_READ;
+    let meter: Meter | undefined;
+    const boxes = new Map<AgentId, Toolbox>();
+    /** Every agent that took part gets a line in the record; the main one always does, also when it only ran plain code. */
+    const record = async (tx: Queryable, status: 'ok' | 'error' | 'not_used', error?: string, answer?: AgentAnswerError): Promise<void> => {
+      const calls = meter?.calls() ?? [];
+      const own = calls.find((c) => c.agent === job.agent);
+      const subs = calls.filter((c) => c.agent !== job.agent);
+      const each = [{ agent: job.agent as AgentId, prompt: own?.prompt ?? '', reply: own?.reply ?? '', tries: Math.max(1, own?.tries ?? 1), tokens: own?.tokens ?? 0, ms: Date.now() - began, sub: false }, ...subs.map((c) => ({ ...c, tries: Math.max(1, c.tries), sub: true }))];
+      for (const c of each) {
+        await insertRun(tx, {
+          requestId: r.id, agent: c.agent, job: job.name, status, prompt: c.prompt, reply: answer && !c.sub ? answer.reply || c.reply : c.reply, tries: c.tries, durationMs: c.ms, tokens: c.tokens, cost: costOf(c.tokens), stage: r.stage, sub: c.sub, lead: job.agent,
+          ...(c.sub ? {} : { memory: got.read.memory, context: got.read.context, past: got.read.past }), tools: boxes.get(c.agent)?.used ?? [], ...(error ? { error } : {}),
+        });
+      }
+    };
     /** Still ours, and still about the same words? */
-    const mine = (now: RequestRow | null): boolean => now?.busy_token === token && now.stage === r.stage && now.source_version === r.source_version && !now.on_hold;
+    const mine = (now: RequestRow | null): now is RequestRow => now?.busy_token === token && now.stage === r.stage && now.source_version === r.source_version && !now.on_hold && now.agents_on;
     try {
-      got = await gather(db, d.memory, job.agent, r, job.about);
-      const { host } = await placeOf(db, places, { project_id: got.project?.id ?? null });
+      got = await gather(db, job.plain ? undefined : d.memory, job.agent, r, job.about);
+      const { host, project } = await placeOf(db, places, r);
+      const read = got;
       const opened = new Map<string, CodeFile>();
+      let laid: readonly CodeFile[] = [];
+      const onRead = (path: string, content: string): void => void opened.set(path, { action: 'change', path, content });
       const noCode = (answer: string): string | null => {
         const from = copiedFrom(answer, [...opened.values()]);
         return from ? `it copies lines of ${from}. People who may not see the code read this too: say in words what the code does.` : null;
       };
-      const onRead = (path: string, content: string): void => void opened.set(path, { action: 'change', path, content });
-      box = createToolbox(job.agent, runnersFor({ db, request: r, memory: d.memory, projects: got.asks, host, whole: got.whole, onRead }));
-      const out = await job.run({ db, chat: withTools(chat, box, job.agent === CODER ? undefined : noCode), request: r, got, host, homes: reachable(places.homes), looks: d.looks ?? (async () => []), opened: () => [...opened.values()] });
+      // A job that failed before may have thought for too long: the next go thinks less from the start.
+      const talk = r.attempts === 0 ? chat : thinkingLess(chat);
+      meter = metered(talk, (agent, plain) => {
+        const box = createToolbox(agent, runnersFor({ db, request: r, memory: d.memory, projects: read.asks, host, whole: read.whole, onRead, written: laid }));
+        boxes.set(agent, box);
+        return withTools(plain, box, READS_CODE.has(agent) ? undefined : noCode);
+      });
+      const apply = await job.run({ db, chat: meter.chat, request: r, got, host, project, homes: places.homes, looks: d.looks ?? (async () => []), opened: () => [...opened.values()], lay: (files) => { laid = files; } });
       const used = await db.transaction(async (tx) => {
-        const ok = mine(await findRequest(tx, r.id, true));
-        const kept = ok && (await out.apply(tx)) !== false;
-        await insertRun(tx, record({ status: kept ? 'ok' : 'not_used', prompt: out.prompt, reply: out.reply, tries: out.tries }));
+        const now = await findRequest(tx, r.id, true);
+        const kept = mine(now) && (await apply(tx, now)) !== false;
+        await record(tx, kept ? 'ok' : 'not_used');
         return kept;
       });
       if (!used) log.info({ request: r.id, job: job.name }, 'agent answer not used: the request moved on');
@@ -211,15 +234,14 @@ export function createEngine(d: EngineDeps): Engine {
       log.warn({ err, request: r.id, job: job.name }, 'agent job failed');
       const reason = reasonFor(err);
       return db.transaction(async (tx) => {
-        const ok = mine(await findRequest(tx, r.id, true));
-        await insertRun(tx, record({ status: 'error', ...(err instanceof AgentAnswerError ? { prompt: err.prompt, reply: err.reply, tries: err.tries } : { prompt: '', reply: '', tries: 1 }), error: reason }));
-        if (!ok) return true;
+        const now = await findRequest(tx, r.id, true);
+        await record(tx, 'error', reason, err instanceof AgentAnswerError ? err : undefined);
+        if (!mine(now)) return true;
         const attempts = r.attempts + 1;
         const last = attempts >= MAX_ATTEMPTS;
         await patchRequest(tx, r.id, { attempts, last_error: reason, busy_since: null, busy_token: null, jira_dirty: true });
-        await addEvent(tx, r.id, {
-          kind: 'failed', actor: 'agent', agentName: agentName(job.agent), tellJira: last, data: { job: job.name, attempt: attempts },
-          text: last ? `Could not finish after ${attempts} tries: ${reason} A person can press “Try again”.` : `Try ${attempts} of ${MAX_ATTEMPTS} did not work: ${reason} It tries again by itself.`,
+        await agentSays(tx, r, job.agent, last ? 'ESCALATE' : 'NOTE', last ? `Could not finish after ${attempts} tries: ${reason} Press Resume to try again.` : `Try ${attempts} of ${MAX_ATTEMPTS} did not work: ${reason} It tries again by itself.`, {
+          kind: 'failed', tellJira: last, to: last ? 'people' : 'fc', data: { job: job.name, attempt: attempts }, ...(last ? { feed: { tone: 'bad' as const, text: `${r.id} is stuck: the ${agentName(job.agent)} could not finish.` } } : {}),
         });
         return !last;
       });
@@ -281,40 +303,30 @@ export function createEngine(d: EngineDeps): Engine {
   };
 
   return {
-    raise: async (actor, given) => {
-      const out = await changes.raise(db, actor, given);
+    raise: async (who, given) => {
+      const out = await act.raise(db, who, given);
       if (out.created) await after(out.request.id, Promise.resolve());
       return out;
     },
-    answer: (id, actor, given) => after(id, changes.answerQuestions(db, id, actor, given)),
-    decide: (id, actor, given) => after(id, changes.decide(db, id, actor, given)),
-    goBack: (id, actor, given) => after(id, goBack(db, id, actor, given)),
-    hold: (id, actor, on, reason) => after(id, changes.hold(db, id, actor, on, reason)),
-    cancel: (id, actor, reason) => after(id, changes.cancel(db, id, actor, reason)),
-    reopen: (id, actor) => after(id, changes.reopen(db, id, actor)),
-    retry: (id, actor) => after(id, changes.retry(db, id, actor, STALE_JOB_MS)),
-    comment: (id, actor, text) => after(id, changes.comment(db, id, actor, text)),
-    changeSource: (id, actor, given) => after(id, changes.changeSource(db, id, actor, given)),
-    moveStory: (id, actor, ref, status) => after(id, changes.moveStory(db, id, actor, ref, status)),
-    storyAway: (id, actor, ref, away) => after(id, changes.storyAway(db, id, actor, ref, away)),
-    renameStory: (id, actor, ref, title) => after(id, changes.renameStory(db, id, actor, ref, title)),
-    addStory: (id, actor, s) => after(id, changes.addStory(db, id, actor, s)),
-    askForCode: async (id, actor, given) => {
-      await crew.assertCanAsk(db, id, actor, given.refs);
-      await repositoryFirst(db, places, id, actor);
-      await after(id, crew.askForCode(db, id, actor, given));
+    pick: async (id, who, ids) => {
+      const made = await after(id, act.pick(db, id, who, ids));
+      for (const m of made) await after(m, Promise.resolve());
     },
-    decideCode: (id, actor, given) => after(id, crew.decideCode(db, id, actor, given)),
-    undoCode: async (id, actor, given) => {
-      if (isOpening(id, given.ref)) throw new Refused('stale', `The pull request for ${given.ref} is being opened right now.`);
-      await after(id, crew.undoCode(db, id, actor, given));
-    },
-    stopCode: (id, actor, ref) => after(id, crew.stopCode(db, id, actor, ref)),
-    openPull: (id, actor, ref) => after(id, openPull(db, places, id, actor, ref)),
-    makeRepository: (id, actor, given) => after(id, makeRepository(db, places, id, actor, given)),
-    decideRelease: (id, actor, given) => after(id, crew.decideRelease(db, id, actor, given, d.checkTargets)),
-    saveCheckRun: (id, actor, c) => after(id, crew.saveCheckRun(db, id, actor, c)),
-    record: (id, actor, kind, text, data) => after(id, changes.record(db, id, actor, kind, text, data)),
+    decide: (id, who, given) => after(id, act.decide(db, id, who, given)),
+    answer: (id, who, text, since) => after(id, act.answer(db, id, who, text, since)),
+    askBuild: (id, who) => after(id, act.askBuild(db, id, who)),
+    confirmBuild: (id, who) => after(id, act.confirmBuild(db, id, who)),
+    buildMyself: (id, who) => after(id, act.buildMyself(db, id, who)),
+    pushed: (id, who) => after(id, act.pushed(db, id, who)),
+    moveStory: (id, who, ref, status) => after(id, act.moveStory(db, id, who, ref, status)),
+    hold: (id, who, on, reason) => after(id, act.hold(db, id, who, on, reason)),
+    setAgents: (id, who, on) => after(id, act.setAgents(db, id, who, on)),
+    cancel: (id, who, reason) => after(id, act.cancel(db, id, who, reason)),
+    reopen: (id, who) => after(id, act.reopen(db, id, who)),
+    goBack: (id, who, given) => after(id, act.goBack(db, id, who, given)),
+    comment: (id, who, text) => after(id, act.comment(db, id, who, text)),
+    changeSource: (id, who, given) => after(id, act.changeSource(db, id, who, given)),
+    changed: announce,
     onChange: (fn) => {
       listeners.push(fn);
     },
@@ -325,10 +337,8 @@ export function createEngine(d: EngineDeps): Engine {
       return ids.length;
     },
     connected: d.chat !== undefined,
-    place: (r) => placeOf(db, places, r),
     homes: reachable(places.homes),
     reach: { memory: d.memory !== undefined, usual: d.host?.repo ?? null },
-    load: () => ({ running: [...running], waiting: [...waiting, ...timers.keys()], places: maxParallel }),
     settle: () =>
       new Promise((resolve) => {
         idle.push(resolve);

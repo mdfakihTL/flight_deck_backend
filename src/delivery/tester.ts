@@ -1,21 +1,23 @@
 import { z } from 'zod';
-import { cleanText } from '../radar/contextRules.js';
 import type { OpenWebUIClient } from '../radar/openWebUI.js';
 import { askJson, dataBlock, fence, joinPrompt, type Asked } from './askAgent.js';
 import type { CodeFile } from './coder.js';
+import { copiedFrom } from './copiedCode.js';
 import type { StoryRow } from './deliveryRepo.js';
-import type { Analysis } from './poa.js';
+import { modelOf } from './deliveryRules.js';
 import { SECURITY_LIST, sharedBlocks, type Shared } from './shared.js';
+import type { Analysis } from './specs.js';
+import { line } from './words.js';
 
 /**
- * The Testing agent. Before any code it writes the acceptance tests from the approved BRD, which the build side
- * never sees. After a code change it judges each test by reading the code. It proposes; the checks here decide:
- * a "met" must quote code that is really there, and the verdict is worked out from the answers, not taken from it.
+ * The Testing agent and its Hidden Test Writer. Before any code, the acceptance tests are written from the BRD, and the
+ * build side never sees them. After a code change each test is judged by reading the code. The model proposes; the
+ * checks here decide: a "met" must quote code that is really there, and the verdict is worked out from the answers.
  */
 
-export const TESTER = 'flightdeck-tester';
+const TESTER = modelOf('testing');
+const TEST_WRITER = modelOf('hidden-test-writer');
 
-const line = (max: number) => z.string().trim().min(1).max(max * 2).transform((s) => cleanText(s).text.slice(0, max));
 /** A path on the test site, never an address: where it is checked is FlightDeck's to decide. */
 const SitePath = z.string().trim().max(200).regex(/^\/(?!\/)[A-Za-z0-9\-._~!$&'()*+,;=:@%/?]*$/, 'must be a path like /api/health');
 
@@ -83,14 +85,14 @@ const storyLines = (s: StoryRow): string =>
 
 export function writeTestPlan(chat: OpenWebUIClient, i: { brd: string; analysis: Analysis; stories: readonly StoryRow[]; shared: Shared }): Promise<Asked<TestPlan>> {
   const prompt = joinPrompt([
-    'REAL RUN. Job (1): write the test plan, before any code exists.',
+    'REAL RUN. Job: write the hidden acceptance tests, before any code exists.',
     `Reply with one JSON object only, no code fence, in this shape:\n${PLAN_SHAPE}`,
     'Every must and should requirement that a story builds has a test. Every story has an acceptance test and at least one test of what must not happen, who may not do it, or an edge case. Test what the BRD promises, not how it might be built. The smoke test is at most five pages or addresses that open with a plain GET and no sign-in; use only paths that <memory> or <documents> name, and otherwise "/". The load test is small: it runs against the test site only.',
     fence('documents', i.brd, 26_000),
     fence('documents', i.stories.map(storyLines).join('\n\n'), 20_000),
     ...sharedBlocks(i.shared),
   ]);
-  return askJson(chat, TESTER, prompt, TestPlanSchema, (p) => testPlanProblems(p, i.analysis, i.stories));
+  return askJson(chat, TEST_WRITER, prompt, TestPlanSchema, (p) => testPlanProblems(p, i.analysis, i.stories));
 }
 
 const KIND_WORDS: Readonly<Record<TestCase['kind'], string>> = { acceptance: 'Works as asked', negative: 'Must not happen', permission: 'Who may do it', edge: 'Edge case' };
@@ -102,10 +104,9 @@ export function testPlanText(p: TestPlan, about: { id: string; title: string; ve
     return [`### ${s.ref}: ${s.title}`, ...tests.map((t) => `**${t.id} · ${t.title}** (${KIND_WORDS[t.kind]}, ${t.requirement})\n\n- Given ${t.given}\n- When ${t.when}\n- Then ${t.then}`)].join('\n\n');
   });
   return [
-    `# Test plan: ${about.title}`,
-    `${about.id}, version ${about.version}, written from the BRD version ${about.brdVersion} before any code.`,
-    '> The hidden tests are for QA. The people and the agent who write the code see only how many there are.',
-    `## Hidden acceptance tests (${p.tests.length})`,
+    `# Hidden acceptance tests: ${about.title}`,
+    `${about.id}, version ${about.version}, written from the BRD version ${about.brdVersion} before any code. ${p.tests.length} tests.`,
+    '> For QA only. The people and the agent who write the code never see them.',
     ...byStory,
     publicPlanText(p),
   ].join('\n\n');
@@ -188,6 +189,7 @@ export function codeCheckProblems(c: RawCheck, tests: readonly TestCase[], files
     ...(passedOn(c).some((t) => /\bT\d{1,3}\b/.test(t)) ? ['never name a test (T1, T2…) in why, summary, problem, fix or what. Say what the code gets wrong'] : []),
     ...(echoes(passedOn(c), tests, open) ? ['why, summary, problem, fix or what repeats the words of a hidden test. Say in your own short words what the code gets wrong'] : []),
     ...c.unasked.filter((u) => !files.some((f) => f.path === u.file)).map((u) => `unasked: ${u.file} is not a file of this change`),
+    ...(copiedFrom(passedOn(c).join('\n'), files) ? ['why, summary, problem, fix and what are read by people who may not see the code: say it in words, without copying lines'] : []),
   ];
 }
 
@@ -222,14 +224,14 @@ export const codeText = (files: readonly CodeFile[], max: number): string => {
 };
 
 /** Said by code, not by the agent: it is true each time. */
-export const BLIND = 'It was written without seeing the project’s own code, so names of tables, columns, roles and addresses in it are assumptions. Check those first.';
+export const BLIND = 'It was written without seeing the project’s own code, so names of tables, columns, roles and addresses in it are assumptions. Never copy a file over one that is there: take the change from it by hand.';
 
 export async function checkCode(
   chat: OpenWebUIClient,
   i: { story: StoryRow; tests: readonly TestCase[]; files: readonly CodeFile[]; summary: string; architecture: string | null; shared: Shared; sawRepository: boolean },
 ): Promise<Asked<ReturnType<typeof judge>>> {
   const prompt = joinPrompt([
-    'REAL RUN. Job (2): check this code change by reading it.',
+    'REAL RUN. Job: check this code change by reading it.',
     'Reply with one JSON object only, no code fence: {"results": [{"test": "T1", "verdict": "met | not_met | cannot_tell", "file": "path of the file that proves it", "quote": "the exact code, copied character for character, at most three lines", "why": "one sentence, without repeating the test"}], "security": [{"severity": "critical | high | medium | low", "file": "path", "quote": "exact code", "problem": "...", "fix": "..."}], "unasked": [{"file": "path", "what": "something the story does not need"}], "summary": "two sentences for the reviewer"}',
     'One result for every test. "met" only when the code itself does it; a comment or a unit test that claims it proves nothing. "cannot_tell" when it depends on code you were not given. In "why" and "summary" never quote or name a hidden test: the people who wrote the code read them.',
     `Go through this list and report in "security" what the code does not do, if this code needs it. ${SECURITY_LIST}`,
@@ -243,3 +245,45 @@ export async function checkCode(
   const value = judge(got.value, i.tests);
   return { ...got, value: i.sawRepository ? value : { ...value, findings: { ...value.findings, summary: `${value.findings.summary} ${BLIND}` } } };
 }
+
+// ------------------------------------------------------------------ the evidence, and the guide for the people who accept it
+
+export interface StoryCheck {
+  ref: string;
+  title: string;
+  verdict: Verdict;
+  findings: Findings;
+}
+const RESULT = { met: 'Met', not_met: 'Not met', cannot_tell: 'A person must look' } as const;
+
+/** For everybody: need by need, never test by test, because the build side reads it too. */
+export function reportText(about: { id: string; title: string; version: number; round: number }, checks: readonly StoryCheck[]): string {
+  const total = checks.reduce((n, c) => n + c.findings.tests.total, 0);
+  const met = checks.reduce((n, c) => n + c.findings.tests.met, 0);
+  return [
+    `# Test evidence: ${about.title}`,
+    `**${about.id}** · version ${about.version} · ${met} of ${total} hidden acceptance tests met`,
+    '> The Testing agent read the code against the hidden tests. Nothing was run: FlightDeck has no dev or UAT environment of this application. Run the test plan there before you accept.',
+    ...checks.flatMap((c) => [
+      `## ${c.ref}: ${c.title}`,
+      c.findings.summary,
+      c.findings.requirements.length ? `| Need | Result | Why |\n|---|---|---|\n${c.findings.requirements.map((r) => `| ${r.id} | ${RESULT[r.verdict]} | ${r.why.replace(/\|/g, '/') || '–'} |`).join('\n')}` : 'There was nothing to check it against.',
+      ...(c.findings.unasked.length ? [`Nobody asked for:\n${c.findings.unasked.map((u) => `- \`${u.file}\`: ${u.what}`).join('\n')}`] : []),
+    ]),
+  ].join('\n\n');
+}
+
+const GuideSchema = z.object({ steps: z.array(z.object({ do: line(300), see: line(300) })).min(2).max(10), ask: z.array(line(200)).max(5).default([]) });
+export type UatGuide = z.output<typeof GuideSchema>;
+
+export function writeGuide(chat: OpenWebUIClient, i: { title: string; needs: string; uat: readonly string[]; report: string }): Promise<Asked<UatGuide>> {
+  return askJson(chat, modelOf('uat-guide'), joinPrompt([
+    'REAL RUN. Job: write the “how to check it” guide for the person who asked.',
+    'Reply with one JSON object only, no code fence: {"steps": [{"do": "one thing to do", "see": "what they should see"}], "ask": ["a question they should be able to answer yes to"]}',
+    'They are not technical and have ten minutes. Start where they start their day. No codes, no file names, no technical words. Include one thing that must not work, if there is one.',
+    fence('documents', `${i.title}\n\n${i.needs}`, 12_000),
+    fence('documents', i.uat.join('\n'), 4_000),
+  ]), GuideSchema);
+}
+export const guideText = (g: UatGuide, title: string): string =>
+  [`# How to check it: ${title}`, 'Do this on the test site, once your team has put it there.', g.steps.map((s, i) => `${i + 1}. ${s.do}\n   You should see: ${s.see}`).join('\n'), ...(g.ask.length ? ['Then ask yourself:', g.ask.map((a) => `- ${a}`).join('\n')] : []), 'All fine: press **Accept**. Anything else: press **Found a problem** and say what you saw.'].join('\n\n');

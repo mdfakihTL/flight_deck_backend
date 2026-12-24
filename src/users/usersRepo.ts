@@ -51,6 +51,12 @@ export async function findPublicUser(db: Queryable, id: number): Promise<PublicU
   return rows[0] ? toPublicUser(rows[0]) : null;
 }
 
+/** The account that sits in a seat. */
+export async function findPublicUserBySeat(db: Queryable, personaId: string): Promise<PublicUser | null> {
+  const { rows } = await db.query<UserRow>(`SELECT ${USER_COLUMNS} FROM users WHERE persona_id = $1 AND active`, [personaId]);
+  return rows[0] ? toPublicUser(rows[0]) : null;
+}
+
 const WINDOW = "($3::bigint * interval '1 millisecond')";
 
 /**

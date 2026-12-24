@@ -15,7 +15,7 @@ import { createGitHubHome } from './delivery/githubHome.js';
 import { createEngine, type Engine } from './delivery/engine.js';
 import type { Look } from './delivery/looks.js';
 import { allLooks } from './delivery/looksRepo.js';
-import { registerDeliveryRoutes } from './delivery/routes.js';
+import { registerFloorRoutes } from './delivery/routes.js';
 import type { JiraClient } from './jira/jiraClient.js';
 import { registerJiraRoutes } from './jira/routes.js';
 import { createJiraSync, type JiraSync } from './jira/sync.js';
@@ -93,7 +93,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     // Only the FlightDeck app's own address(es). Requests with no Origin (curl, health checks) carry no browser credentials anyway.
     origin: (origin, cb) => cb(null, !origin || config.corsOrigins.includes(origin)),
     methods: ['GET', 'POST'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-FlightDeck-Seat'],
     maxAge: 600,
   });
   await app.register(rateLimit, {
@@ -175,22 +175,14 @@ function registerDelivery(app: FastifyInstance, deps: AppDeps, guards: ReturnTyp
     ...(memory ? { memory } : {}),
     ...(host ? { host } : {}),
     homes,
-    checkTargets: config.checkTargets,
     ...(deps.delivery?.retryDelayMs !== undefined ? { retryDelayMs: deps.delivery.retryDelayMs } : {}),
   });
-  const urlOf = (id: string): string | null => (config.appUrl ? `${config.appUrl}/#/delivery/${id}` : null);
+  const urlOf = (id: string): string | null => (config.appUrl ? `${config.appUrl}/#/requests/${id}` : null);
   const sync = jira
     ? createJiraSync({ db, jira, engine, log: app.log, urlOf, everySeconds: config.jira?.syncSeconds ?? 0, ...(deps.delivery?.settleMs !== undefined ? { settleMs: deps.delivery.settleMs } : {}) })
     : undefined;
   if (sync) engine.onChange(sync.nudge);
-  const jiraProblem = async (): Promise<{ text: string; since: string } | null> => {
-    const s = await sync?.state();
-    return s?.last_error ? { text: `The link to Jira has a problem: ${s.last_error}`, since: (s.last_error_at ?? new Date()).toISOString() } : null;
-  };
-  registerDeliveryRoutes(app, {
-    db, guards, engine, browse: jira ? jira.browse : null, checkTargets: config.checkTargets, jiraProblem,
-    ...(deps.openWebUI ? { chat: deps.openWebUI } : {}), ...(deps.fetchSite ? { fetchSite: deps.fetchSite } : {}), ...(deps.now ? { now: deps.now } : {}),
-  });
+  registerFloorRoutes(app, { db, guards, engine, browse: jira ? jira.browse : null, sites: config.checkTargets, ...(deps.fetchSite ? { fetchSite: deps.fetchSite } : {}), ...(deps.now ? { now: deps.now } : {}) });
   registerJiraRoutes(app, { db, guards, config, ...(jira ? { jira } : {}), ...(sync ? { sync } : {}) });
   return { engine, sync };
 }

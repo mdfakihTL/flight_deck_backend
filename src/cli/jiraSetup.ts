@@ -10,7 +10,7 @@ import { UpstreamError } from '../radar/upstream.js';
 /** Jira's own team-managed Kanban: Epic, Task and Subtask, and a board with To Do, In Progress and Done. */
 const TEMPLATE = 'com.pyxis.greenhopper.jira:gh-simplified-agility-kanban';
 const NAME = 'FlightDeck Test';
-const ABOUT = 'Requests from FlightDeck’s delivery pipeline: each is an epic with its BRD, architecture and stories. Changes here and in FlightDeck follow each other.';
+const ABOUT = 'Requests from FlightDeck’s pipeline: each is an epic with its gates, questions and stories. Changes here and in FlightDeck follow each other.';
 
 const say = (line: string): void => void process.stdout.write(`${line}\n`);
 

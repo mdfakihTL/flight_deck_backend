@@ -1,11 +1,13 @@
-import type { DocRow, QuestionRow, RequestRow, StoryRow } from '../delivery/deliveryRepo.js';
-import { isOver } from '../delivery/deliveryRules.js';
+import type { DocRow, EventRow, QuestionRow, RequestRow, StoryRow } from '../delivery/deliveryRepo.js';
+import { AGENT_NAME, gateStage, isOver, type DocKind, type GateId } from '../delivery/deliveryRules.js';
 import { toDocx } from '../delivery/docx.js';
+import { IS_LIVE } from '../delivery/jobs/finish.js';
+import { GATE_IDS, gateVersion, isEarlier, isOpenGate, isPast, openVersion, questionRef, storiesOut } from './gates.js';
 import type { Category } from './jiraClient.js';
 import type { LinkRole, LinkRow } from './jiraRepo.js';
-import { clarifyText, designQuestionsText, documentText, releaseText, storyText } from './texts.js';
+import { gateText, gateTitle, questionText, storyText } from './texts.js';
 
-/** What Jira should show for a request: one item for every question round, each approval and every story. Pure: nothing is read or sent here. */
+/** What Jira should show for a request: one item for every gate people came to, each question of an agent and every story. Pure: nothing is read or sent here. */
 
 export interface OutFile {
   name: string;
@@ -36,92 +38,81 @@ const STATUS = { todo: 'new', doing: 'indeterminate', done: 'done' } as const sa
 
 export const labelOf = (id: string, role: LinkRole, ref: string): string => ['fd', id.toLowerCase(), role === 'root' ? '' : role.replace('_', '-'), ref.toLowerCase()].filter(Boolean).join('-');
 
-const newest = (docs: readonly DocRow[], kind: DocRow['kind']): DocRow | undefined => docs.filter((d) => d.kind === kind).sort((a, b) => b.version - a.version)[0];
+const newest = (docs: readonly DocRow[], kind: DocKind): DocRow | undefined => docs.filter((d) => d.kind === kind && d.status !== 'superseded').sort((a, b) => b.version - a.version)[0];
 
-function roundWants(r: RequestRow, questions: readonly QuestionRow[], links: readonly LinkRow[], url: string | null): Want[] {
-  const rounds = new Map<string, QuestionRow[]>();
-  for (const q of questions) rounds.set(`${q.stage}:${q.round}`, [...(rounds.get(`${q.stage}:${q.round}`) ?? []), q]);
-  return [...rounds.values()].flatMap((qs) => {
-    const first = qs[0];
-    if (!first) return [];
-    const role = first.stage === 'clarify' ? 'questions' : 'design_questions';
-    const ref = String(first.round);
-    const dropped = qs.some((q) => q.dropped);
-    const unanswered = !dropped && qs.some((q) => q.answered_at === null);
-    const open = unanswered && !isOver(r.stage);
-    // A round answered before Jira ever heard of it needs no item of its own: the answers are in the BRD or the architecture.
-    if (!open && !links.some((l) => l.role === role && l.ref === ref)) return [];
-    const summary = role === 'questions' ? `${r.id}: Answer POA’s questions${first.round > 1 ? ` (round ${ref})` : ''}` : first.kind === 'readback' ? `${r.id}: Confirm the design decisions` : `${r.id}: Design questions, ${first.round_title || `round ${ref}`}`;
-    const asked = role === 'questions' ? clarifyText(qs, url) : designQuestionsText(qs, r, url);
-    const text = dropped ? `**No answer is needed any more:** what was asked changed, or the request went back a step, after these questions were written.\n\n${asked}` : asked;
-    return [{ role, ref, summary, text, version: dropped ? 2 : 1, status: open ? 'new' : 'done', cancelled: unanswered && r.stage === 'cancelled', fine: open ? OPEN : ['done'], files: [], as: 'task' } as Want];
+/**
+ * What may leave FlightDeck as a file, and its name in Jira. The hidden tests, the code and the Coding agent's own
+ * notes are not here, so they can never be attached.
+ */
+export const FILE_NAMES = {
+  tdrf_item: 'Write-up', brd: 'BRD', spec: 'Tech spec', acceptance: 'Acceptance criteria', test_plan: 'Test plan', mockup: 'Mockup', scan_summary: 'Scan summary', test_report: 'Test evidence', uat_guide: 'How to check it',
+  release_notes: 'Release notes', rollback_point: 'Rollback point',
+} as const satisfies Partial<Record<DocKind, string>>;
+type FileKind = keyof typeof FILE_NAMES;
+const FILES_AT: Readonly<Partial<Record<GateId, readonly FileKind[]>>> = {
+  H1: ['tdrf_item'], H2: ['brd', 'spec', 'acceptance', 'test_plan', 'mockup'], H4: ['scan_summary'], H5: ['test_report', 'uat_guide'], H6: ['test_report'],
+};
+
+const filesOf = (r: RequestRow, docs: readonly DocRow[], kinds: readonly FileKind[]): OutFile[] =>
+  kinds.flatMap((kind) => {
+    const d = newest(docs, kind);
+    if (!d) return [];
+    const html = d.format === 'html';
+    return [{ name: `${r.id} ${FILE_NAMES[kind]} v${d.version}.${html ? 'html' : 'docx'}`, type: html ? 'text/html' : DOCX, bytes: () => (html ? utf8(d.body) : toDocx(d.body)) }];
+  });
+
+const has = (links: readonly LinkRow[], role: LinkRole, ref: string): boolean => links.some((l) => l.role === role && l.ref === ref);
+
+/** A gate has an item from the first time it waits for people. Sent back a step it is in progress; it opens again when the work comes back. */
+function gateWants(r: RequestRow, docs: readonly DocRow[], events: readonly EventRow[], links: readonly LinkRow[], url: string | null): Want[] {
+  return GATE_IDS.filter((g) => isOpenGate(r, g) || has(links, 'gate', g)).map((g) => {
+    const open = isOpenGate(r, g);
+    const passed = r.stage === 'closed' || isPast(r, gateStage(g));
+    const stopped = r.stage === 'not_taken' && !passed;
+    const files = filesOf(r, docs, FILES_AT[g] ?? []);
+    const link = links.find((l) => l.role === 'gate' && l.ref === g);
+    // Back at this gate: it is something to do again, wherever it stood while the work was elsewhere. After that people may start on it.
+    const again = link !== undefined && link.shown_version < openVersion(events, g);
+    const status: Category = passed || stopped ? 'done' : open && r.approvals.length === 0 ? 'new' : 'indeterminate';
+    return {
+      role: 'gate', ref: g, as: 'task', summary: gateTitle(r, g), version: gateVersion(events, g), files,
+      text: gateText(r, g, { of: (kind) => newest(docs, kind), files: files.map((f) => f.name) }, events, url),
+      status, cancelled: stopped, fine: open && status === 'new' && !again ? OPEN : [status],
+    } satisfies Want;
   });
 }
 
-function docWant(r: RequestRow, docs: readonly DocRow[], kind: 'brd' | 'architecture', links: readonly LinkRow[], url: string | null): Want[] {
-  const doc = newest(docs, kind);
-  if (!doc) return [];
-  const isBrd = kind === 'brd';
-  const mockup = isBrd ? docs.find((d) => d.kind === 'mockup' && Number(d.meta.brdVersion) === doc.version) : undefined;
-  const name = `${r.id} ${isBrd ? 'BRD' : 'Architecture'} v${doc.version}`;
-  // Set aside when an approval before it was taken back. The next version takes its place, unless no design is needed any more.
-  const aside = doc.status === 'superseded';
-  if (aside && !links.some((l) => l.role === (isBrd ? 'brd' : 'design'))) return [];
-  const settled = doc.status === 'approved' || isOver(r.stage) || (aside && r.needs_design === false);
-  return [
-    {
-      role: isBrd ? 'brd' : 'design', ref: '', version: doc.version, as: 'task',
-      summary: `${r.id}: Approve the ${isBrd ? 'BRD' : 'architecture'} (version ${doc.version})`,
-      text: documentText(doc, url, mockup !== undefined),
-      status: settled ? 'done' : aside || doc.status === 'changes_requested' ? 'indeterminate' : 'new',
-      cancelled: settled && (aside || (r.stage === 'cancelled' && doc.status !== 'approved')),
-      fine: settled ? ['done'] : aside ? ['indeterminate'] : OPEN,
-      files: [
-        { name: `${name}.docx`, type: DOCX, bytes: () => toDocx(doc.body) },
-        ...(isBrd ? [] : [{ name: `${name}.md`, type: 'text/markdown', bytes: () => utf8(doc.body) }]),
-        ...(mockup ? [{ name: `${r.id} Mockup v${mockup.version}.html`, type: 'text/html', bytes: () => utf8(mockup.body) }] : []),
-      ],
-    },
-  ];
-}
-
-/** The item QA accepts the result on. It appears when every story is done, and waits there while stories are back in build. */
-function releaseWant(r: RequestRow, docs: readonly DocRow[], links: readonly LinkRow[], url: string | null): Want[] {
-  const open = r.stage === 'release';
-  if (!open && !links.some((l) => l.role === 'release')) return [];
-  const plan = newest(docs, 'release_plan');
-  const settled = isOver(r.stage);
-  return [
-    {
-      role: 'release', ref: '', as: 'task', version: plan?.version ?? 1, summary: `${r.id}: Accept the result and release it`,
-      text: releaseText(plan ?? null, newest(docs, 'test_plan') ?? null, url),
-      status: settled ? 'done' : open ? 'new' : 'indeterminate', cancelled: r.stage === 'cancelled', fine: settled ? ['done'] : OPEN,
-      files: plan ? [{ name: `${r.id} Release plan v${plan.version}.docx`, type: DOCX, bytes: () => toDocx(plan.body) }] : [],
-    },
-  ];
+function questionWants(r: RequestRow, docs: readonly DocRow[], questions: readonly QuestionRow[], links: readonly LinkRow[], url: string | null): Want[] {
+  return questions.flatMap((q) => {
+    const ref = questionRef(q);
+    const open = q.answered_at === null && !q.dropped && !isOver(r.stage);
+    // One answered before Jira ever heard of it needs no item: the answer is in the case file.
+    if (!open && !has(links, 'questions', ref)) return [];
+    const asked = questionText(q, url);
+    return [{
+      role: 'questions', ref, as: 'task', summary: `${r.id}: Answer a question from ${AGENT_NAME[q.from_agent]}`, version: q.dropped ? 2 : 1,
+      text: q.dropped ? `**No answer is needed any more:** the request changed or went back a step after this was asked.\n\n${asked}` : asked,
+      status: open ? 'new' : 'done', cancelled: q.answered_at === null && r.stage === 'not_taken', fine: open ? OPEN : ['done'], files: q.decision === IS_LIVE ? filesOf(r, docs, ['release_notes', 'rollback_point']) : [],
+    } satisfies Want];
+  });
 }
 
 /**
- * Stories may move from build on. Until then, while the tests and the release are planned, they are not in Jira yet,
- * and a request cancelled by then does not bring them there. One that is out (a person removed it, or the approval it
- * came from was taken back) ends in Cancelled, or stays where it is on a board without that status: it is not done.
+ * The stories go to Jira once the spec is approved. One that is out (a new spec took its place) ends in Cancelled, or
+ * stays where it is on a board without that status: it is not done. One of a stopped request is not made just to be cancelled.
  */
 const storyWants = (r: RequestRow, stories: readonly StoryRow[], links: readonly LinkRow[], url: string | null): Want[] =>
   stories
-    .filter((s) => s.status === 'removed' || (r.stage !== 'test_plan' && r.stage !== 'release_plan'))
     .map((s) => ({ s, link: links.find((l) => l.role === 'story' && l.ref === s.ref) }))
-    .filter(({ s, link }) => (r.stage !== 'cancelled' && s.status !== 'removed') || link !== undefined)
-    // A story's text is written once: after that people may edit it in Jira. Its status always follows.
+    .filter(({ s, link }) => link !== undefined || (storiesOut(r) && s.status !== 'removed'))
+    // A story's text is written once: after that people may add to it in Jira. Its status always follows.
     .map(({ s, link }) => {
       const status: Category = s.status === 'removed' ? (link?.category ?? 'new') : STATUS[s.status];
-      return { role: 'story', ref: s.ref, summary: s.origin === 'jira' ? s.title : `${s.ref}: ${s.title}`, text: storyText(s, r.analysis, url), version: 1, status, cancelled: s.status === 'removed' || (r.stage === 'cancelled' && s.status !== 'done'), fine: [status], files: [], as: 'story' };
+      return { role: 'story', ref: s.ref, summary: s.origin === 'jira' ? s.title : `${s.ref}: ${s.title}`, text: storyText(s, r.analysis, url), version: 1, status, cancelled: s.status === 'removed' || (r.stage === 'not_taken' && s.status !== 'done'), fine: [status], files: [], as: 'story' };
     });
 
-/** Every item below the request's own, as Jira should show it now. */
-export const allWants = (r: RequestRow, has: { questions: readonly QuestionRow[]; docs: readonly DocRow[]; stories: readonly StoryRow[]; links: readonly LinkRow[] }, url: string | null): Want[] => [
-  ...roundWants(r, has.questions, has.links, url),
-  ...docWant(r, has.docs, 'brd', has.links, url),
-  ...docWant(r, has.docs, 'architecture', has.links, url),
-  ...storyWants(r, has.stories, has.links, url),
-  ...releaseWant(r, has.docs, has.links, url),
-];
+/** Every item below the request's own, as Jira should show it now. Items of the earlier flow are not among them: they are left as they are. */
+export const allWants = (r: RequestRow, x: { questions: readonly QuestionRow[]; docs: readonly DocRow[]; stories: readonly StoryRow[]; events: readonly EventRow[]; links: readonly LinkRow[] }, url: string | null): Want[] => {
+  const links = x.links.filter((l) => !isEarlier(l));
+  return [...gateWants(r, x.docs, x.events, links, url), ...questionWants(r, x.docs, x.questions, links, url), ...storyWants(r, x.stories, links, url)];
+};

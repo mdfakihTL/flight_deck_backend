@@ -18,7 +18,8 @@ import { seedAccounts } from '../src/users/seed.js';
  */
 
 const DB_PORT = Number(process.env.LOCAL_DB_PORT ?? 5433);
-const DIR = '.pglite';
+/** LOCAL_DB_DIR: another folder, eg a copy to try something on. */
+const DIR = process.env.LOCAL_DB_DIR ?? '.pglite';
 const LOCAL_DB = `postgres://postgres:postgres@127.0.0.1:${DB_PORT}/postgres?sslmode=disable`;
 
 // Set before .env is read, and .env never replaces what is set: this can only ever reach the local database.
@@ -35,8 +36,8 @@ Object.assign(process.env, {
   APP_URL: '',
   RENDER_EXTERNAL_URL: '',
   JIRA_SYNC_SECONDS: process.env.JIRA_SYNC_SECONDS ?? '20',
-  // The smoke and load tests may call this server and the page in front of it, and nothing else.
-  CHECK_TARGETS: process.env.CHECK_TARGETS ?? 'http://localhost:8080,http://localhost:5181',
+  // No test site here: FlightDeck itself is not the software its requests are about.
+  CHECK_TARGETS: process.env.CHECK_TARGETS ?? '',
   RATE_LIMIT_PER_MINUTE: process.env.RATE_LIMIT_PER_MINUTE ?? '6000',
 });
 
@@ -76,7 +77,7 @@ try {
 } catch {
   // No .env: the server says what is missing.
 }
-if (!process.env.GITHUB_TOKEN) {
+if (process.env.GITHUB_TOKEN === undefined || (process.env.GITHUB_TOKEN === '' && process.env.LOCAL_NO_GITHUB !== '1')) {
   const token = laptopGitHub();
   if (token) process.env.GITHUB_TOKEN = token;
   say(token ? 'GitHub: the login of the GitHub CLI on this laptop. New repositories are private.' : 'GitHub: not connected. Run gh auth login, or set GITHUB_TOKEN in .env.');

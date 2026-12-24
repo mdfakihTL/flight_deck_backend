@@ -3,6 +3,7 @@ import type { z } from 'zod';
 import type { ChatOptions, OpenWebUIClient } from '../radar/openWebUI.js';
 import { defang } from '../radar/jobs.js';
 import { UpstreamError } from '../radar/upstream.js';
+import { modelOf } from './deliveryRules.js';
 
 /**
  * One job to one agent, with its answer checked by code before anyone uses it. An answer that is not the
@@ -69,6 +70,11 @@ export function readJson(reply: string): unknown {
 
 /** Open WebUI or the model behind it stumbled (a gateway time-out, a busy model): the same question may well work now. */
 const isPassing = (e: unknown): boolean => e instanceof UpstreamError && e.status !== undefined && (e.status >= 500 || e.status === 429);
+/**
+ * These read or write a lot at once. Thinking it all over first takes them past the minute after which the gateway in
+ * front of Open WebUI drops a silent call, so they think little from the start.
+ */
+const LONG_WORK: ReadonlySet<string> = new Set([modelOf('coding-engine'), modelOf('mockup-maker'), modelOf('testing')]);
 /** The gateway heard nothing for a minute: the agent was still thinking. Asked the same way it would only happen again. */
 const thoughtTooLong = (e: unknown): boolean => e instanceof UpstreamError && e.status === 504;
 
@@ -81,7 +87,7 @@ export async function askChecked<T>(
 ): Promise<Asked<T>> {
   let problems: string[] = [];
   let reply = '';
-  let effort: ChatOptions['effort'];
+  let effort: ChatOptions['effort'] = LONG_WORK.has(agent) ? 'low' : undefined;
   for (let tries = 1; tries <= MAX_TRIES; tries += 1) {
     const again = problems.length ? `\n\nAPP ERROR: your last answer was refused:\n${problems.slice(0, 12).map((p) => `- ${p}`).join('\n')}\nSend the whole answer again with these fixed.` : '';
     try {

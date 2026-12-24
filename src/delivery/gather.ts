@@ -4,14 +4,11 @@ import { searchQuery } from '../radar/contextRules.js';
 import { askEveryProject, type LookupResult } from '../radar/memoryLookup.js';
 import { cleanField, memoryQuestion } from '../radar/memoryRules.js';
 import type { ProjectMemoryClient } from '../radar/projectMemory.js';
-import spec from './deliveryAgents.json' with { type: 'json' };
-import { answerWords } from './brd.js';
 import { listDocs, listEvents, listQuestions, listStories, similarRequests, type DocRow, type EventRow, type PastRequest, type QuestionRow, type RequestRow, type StoryRow } from './deliveryRepo.js';
 import { pastLines } from './pastLines.js';
-import { POA } from './poa.js';
 import { markInGraph, type ProjectRow } from './projectRepo.js';
 import { projectMemory } from './projects.js';
-import { canSeeAll, type AgentId } from './deliveryRules.js';
+import { canSeeAll, type AgentId, type MainAgent } from './deliveryRules.js';
 import { findPublicUser } from '../users/usersRepo.js';
 import { findAlike, type Alike } from './similar.js';
 
@@ -49,6 +46,8 @@ export interface Gathered {
 
 const MAX_CASE_LINES = 60;
 
+export const answerWords = (q: Pick<QuestionRow, 'answer'>): string => (q.answer ? [...q.answer.selected, q.answer.other ?? ''].filter(Boolean).join('; ') : '');
+
 /** One story, when a job is about that and not about the whole request. */
 export interface Focus {
   title: string;
@@ -56,34 +55,39 @@ export interface Focus {
 }
 
 /**
- * What POA writes goes straight back to the person who asked, so it gets the whole of other people's requests only
- * if that person may open them. The others start after a product owner approved, and always get it.
+ * What Intake and Requirements write goes straight back to the person who asked, so they get the whole of other
+ * people's requests only if that person may open them. The others start after a product owner opened it.
  */
 async function mayReadAll(db: Queryable, agent: AgentId, r: RequestRow): Promise<boolean> {
-  if (agent !== POA) return true;
+  if (agent !== 'intake' && agent !== 'requirements') return true;
   const asker = r.asked_by === null ? null : await findPublicUser(db, r.asked_by);
   return asker !== null && canSeeAll(asker);
 }
 
 /** What people said and decided so far, oldest first, newest kept when it is long. */
-export function caseFileOf(questions: readonly QuestionRow[], docs: readonly DocRow[], events: readonly EventRow[]): string {
+export function caseFileOf(questions: readonly QuestionRow[], events: readonly EventRow[]): string {
   const said = [
-    ...questions.filter((q) => q.answered_at && q.kind === 'question').map((q) => ({ at: q.answered_at as Date, line: `Q: ${q.question} A: ${answerWords(q)} (${q.answered_by ?? 'a person'})` })),
-    ...docs.filter((d) => d.decided_at && (d.kind === 'brd' || d.kind === 'architecture')).map((d) => ({
-      at: d.decided_at as Date,
-      line: `${d.decided_by ?? 'A person'} ${d.status === 'changes_requested' ? 'asked for changes to' : 'approved'} the ${d.kind === 'brd' ? 'BRD' : 'architecture'}, version ${d.version}${d.note ? `: ${d.note}` : ''}`,
-    })),
-    ...events.filter((e) => e.kind === 'comment' && e.data.heard !== false).map((e) => ({ at: e.at, line: `Comment by ${e.actor_name}: ${e.text}` })),
+    ...questions.filter((q) => q.answered_at).map((q) => ({ at: q.answered_at as Date, line: `Q: ${q.question} A: ${answerWords(q)} (${q.answered_by ?? 'a person'})` })),
+    ...events.filter((e) => e.actor_type === 'person' && (e.kind === 'comment' || e.msg_type === 'DECISION') && e.data.heard !== false).map((e) => ({ at: e.at, line: `${e.actor_name}: ${e.text}` })),
   ];
   return said.sort((a, b) => a.at.getTime() - b.at.getTime()).slice(-MAX_CASE_LINES).map((x) => x.line).join('\n');
 }
 
-const templateFor = (agent: AgentId): string => spec.agents.find((a) => a.id === agent)?.memoryQuestion ?? '';
+/** What project memory is asked before each main agent's job. An agent without one uses its tools only. */
+const MEMORY_QUESTION: Readonly<Partial<Record<MainAgent, string>>> = {
+  intake: 'A message somebody sent. For each thing it asks for: does this project have it already, and where (screen, API, table)? At most 6 short bullets.',
+  requirements: 'A request to research. For what it asks, what does this project already have (name the screens, APIs and tables), what is partly there, and what would be new? At most 6 short bullets.',
+  specs: 'A request to specify. Which existing components, APIs, tables, roles and conventions in this project should it reuse or fit in with, and what are the limits? At most 6 short bullets.',
+  devops: 'A request to prepare and release. Which files and conventions does it touch, and how is this project hosted and released: AWS services, pipeline, environments, alarms? At most 6 short bullets.',
+  coding: 'A story to code. Which files, functions, components and conventions in this project should the change use or touch, and how are its tests written? At most 6 short bullets.',
+  testing: 'A request to test. Which screens, APIs, roles and tests does this project already have around it, and what has broken there before? At most 6 short bullets.',
+};
+const templateFor = (agent: AgentId): string => MEMORY_QUESTION[agent as MainAgent] ?? '';
 
 /** Project memory is asked about the request in a few cleaned words, never sent the whole text. */
 async function lookUp(client: ProjectMemoryClient | undefined, asks: readonly string[], agent: AgentId, r: RequestRow, focus?: Focus): Promise<Gathered['read']['memory'] & { answer: string | null }> {
-  if (!client) return { asked: false, answer: null };
-  const plain = focus ? `${focus.plain} (part of: ${r.title})` : (r.analysis?.summary ?? r.source_text);
+  if (!client || !templateFor(agent)) return { asked: false, answer: null };
+  const plain = focus ? `${focus.plain} (part of: ${r.title})` : (r.analysis?.summary ?? r.facts.research?.problem ?? r.source_text);
   const question = memoryQuestion(templateFor(agent), [{ title: cleanField(focus?.title ?? r.title).slice(0, 160), plain: cleanField(plain).slice(0, 700) }]);
   const found = await askEveryProject({ ...client, projects: asks }, question, r.id);
   return {
@@ -115,7 +119,7 @@ async function askedProjects(db: Queryable, client: ProjectMemoryClient | undefi
 }
 
 export async function gather(db: Queryable, client: ProjectMemoryClient | undefined, agent: AgentId, r: RequestRow, focus?: Focus): Promise<Gathered> {
-  const about = `${focus ? `${focus.title} ${focus.plain} ` : ''}${r.title} ${r.analysis?.summary ?? ''} ${r.source_text.slice(0, 2_000)}`;
+  const about = `${focus ? `${focus.title} ${focus.plain} ` : ''}${r.title} ${r.analysis?.summary ?? r.facts.research?.problem ?? ''} ${r.source_text.slice(0, 2_000)}`;
   const whole = await mayReadAll(db, agent, r);
   const places = await projectMemory(db, r, whole);
   const { asks, project } = await askedProjects(db, client, places.own, r.id);
@@ -136,7 +140,7 @@ export async function gather(db: Queryable, client: ProjectMemoryClient | undefi
     project,
     whole,
     asks,
-    caseFile: caseFileOf(questions, docs, events),
+    caseFile: caseFileOf(questions, events),
     questions,
     docs,
     stories,
@@ -149,3 +153,9 @@ export async function gather(db: Queryable, client: ProjectMemoryClient | undefi
     },
   };
 }
+
+/** Before anything was looked up. */
+export const NOTHING_READ: Gathered = {
+  context: null, memory: null, past: null, projects: '', project: null, whole: false, asks: [], caseFile: '', questions: [], docs: [], stories: [], pastRequests: [], alike: [],
+  read: { context: { sources: [], chars: 0 }, memory: { asked: false }, past: { requests: [], projects: [] } },
+};

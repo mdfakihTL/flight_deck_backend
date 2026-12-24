@@ -1,15 +1,15 @@
-import { WRITE } from '../delivery/architect.js';
-import { findRequest, latestDoc, listQuestions, openQuestions, type QuestionRow, type RequestRow } from '../delivery/deliveryRepo.js';
-import { isOver, Refused, STAGE_INFO, type Actor, type StoryStatus } from '../delivery/deliveryRules.js';
+import { findRequest, type Priority, type RequestRow } from '../delivery/deliveryRepo.js';
+import { isOver, labelOf, Refused, type StoryStatus } from '../delivery/deliveryRules.js';
 import type { Engine } from '../delivery/engine.js';
-import { readAnswers, readCommand, type Command } from './commands.js';
+import { KNOWN, readCommand } from './commands.js';
+import { isEarlier, isGateId, isOpenGate } from './gates.js';
 import { isDropped, type Category, type JiraComment, type JiraIssue, type JiraPerson } from './jiraClient.js';
-import { addLink, commentsSeen, linkByKey, linkByLabels, linksOf, markComment, markFile, patchLink, removeLink, seenNow, setDirty, type LinkRole, type LinkRow } from './jiraRepo.js';
+import { addLink, commentsSeen, linkByKey, linkByLabels, markComment, markFile, patchLink, removeLink, seenNow, setDirty, type LinkRow } from './jiraRepo.js';
 import { isOwnMove, lastMove, movedSince } from './ownMove.js';
-import { act, actorOf, reply, SOMEONE, type PullDeps } from './pullActor.js';
-import { backFromJira, releaseFromJira, releaseMoved, reviewFromJira } from './pullCrew.js';
+import { act, actorOf, record, reply, SOMEONE, type PullDeps } from './pullActor.js';
+import { gateMoved, openHere, plainAnswer, runCommand, tookItBack } from './pullGates.js';
 import { edited, sourceOf, trusted } from './pullText.js';
-import { MARK, welcome } from './texts.js';
+import { EARLIER, MARK, welcome } from './texts.js';
 
 /**
  * What people did in Jira, carried into FlightDeck. Every action goes through the same engine as the app, as
@@ -18,18 +18,19 @@ import { MARK, welcome } from './texts.js';
  * wrote and last saw there, never by who made them: its Jira account may also be a person's.
  */
 
-/** Items whose move to Done is somebody's yes. */
-const GATES: readonly LinkRole[] = ['brd', 'design', 'release'];
-const STORY_STATUS: Readonly<Record<Category, StoryStatus>> = { new: 'todo', indeterminate: 'doing', done: 'done' };
+const STORY_STATUS: Readonly<Record<Category, Exclude<StoryStatus, 'removed'>>> = { new: 'todo', indeterminate: 'doing', done: 'done' };
 
 // ------------------------------------------------------------------ an item FlightDeck does not know yet
+
+/** Jira's five usual priorities, and what many teams call the top one. */
+const priorityOf = (name: string): Priority => (/^(highest|urgent|critical|blocker)$/i.test(name) ? 'urgent' : /^(high|major)$/i.test(name) ? 'high' : /^(low|lowest|minor|trivial)$/i.test(name) ? 'low' : 'normal');
 
 async function adopt(d: PullDeps, issue: JiraIssue): Promise<void> {
   const who = await actorOf(d.db, issue.creator);
   let raised: Awaited<ReturnType<Engine['raise']>>;
   try {
     const files = await trusted(d, issue.attachments, { asked_by: who.user?.id ?? null, asked_by_account: who.account ?? null });
-    raised = await d.engine.raise(who, { title: issue.summary, source: await sourceOf(d, issue.summary, issue.description, files), key: `jira:${issue.key}` });
+    raised = await d.engine.raise(who, { title: issue.summary, text: await sourceOf(d, issue.summary, issue.description, files), channel: 'jira', priority: priorityOf(issue.priority), projects: [], dept: 'tech', key: `jira:${issue.key}` });
   } catch (e) {
     if (!(e instanceof Refused)) throw e;
     await reply(d, issue.key, null, `${who.name}, FlightDeck did not take this as a request. ${e.message}${e.code === 'daily_cap' ? ' Comment here then, and FlightDeck takes it.' : ''}`);
@@ -55,18 +56,14 @@ async function greet(d: PullDeps, link: LinkRow, r: RequestRow): Promise<void> {
   await patchLink(d.db, link.id, { shown_at: new Date() });
 }
 
-async function adoptStory(d: PullDeps, root: LinkRow, issue: JiraIssue): Promise<void> {
+/** Something a person added under a request: the stories come from the spec, so it joins the case file as their words. Once. */
+async function noteAdded(d: PullDeps, root: LinkRow, issue: JiraIssue): Promise<void> {
+  const mark = `item:${issue.key}`;
+  if ((await commentsSeen(d.db, [mark])).size > 0) return;
   const who = await actorOf(d.db, issue.creator);
-  try {
-    await d.engine.addStory(root.request_id, who, { ref: issue.key, title: issue.summary, description: issue.description, status: STORY_STATUS[issue.category] });
-  } catch (e) {
-    if (!(e instanceof Refused)) throw e;
-    // Not linked, so the next change to this item asks again.
-    await reply(d, issue.key, null, `${who.name}, FlightDeck did not take this as a story. ${e.message} Any later change to this item asks again.`);
-    return;
-  }
-  const link = await addLink(d.db, { requestId: root.request_id, role: 'story', ref: issue.key, label: `fd-${issue.key.toLowerCase()}`, origin: 'jira', key: issue.key });
-  await patchLink(d.db, link.id, { ...seenNow(issue), shown_version: 1, links_done: true });
+  await act(d, root, who, () => d.engine.comment(root.request_id, who, `added ${issue.key} “${issue.summary}” under this request in Jira${issue.description ? `: ${issue.description}` : '.'}`));
+  await reply(d, issue.key, null, `${who.name}, this is in the request’s case file now. It is not a story of its own: the stories come from the tech spec. For something separate, make an item of its own in this project.`);
+  await markComment(d.db, mark, root.id);
 }
 
 async function newItem(d: PullDeps, issue: JiraIssue, joinedAt: Date): Promise<void> {
@@ -74,7 +71,7 @@ async function newItem(d: PullDeps, issue: JiraIssue, joinedAt: Date): Promise<v
   if (parent) {
     // Something added under a decision or a story is that item's own business. One FlightDeck made and lost track of is nobody's story.
     if (issue.labels.includes('flightdeck') && issue.summary.startsWith(`${parent.request_id}: `)) return;
-    if (parent.role === 'root' && !parent.gone) await adoptStory(d, parent, issue);
+    if (parent.role === 'root' && !parent.gone) await noteAdded(d, parent, issue);
     return;
   }
   if (issue.level < 0 || new Date(issue.created) < joinedAt) return;
@@ -83,106 +80,22 @@ async function newItem(d: PullDeps, issue: JiraIssue, joinedAt: Date): Promise<v
 
 // ------------------------------------------------------------------ comments
 
-const onlyRound = (link: LinkRow, all: readonly QuestionRow[]): QuestionRow[] =>
-  openQuestions(all).filter((q) => (link.role === 'questions' ? q.stage === 'clarify' : q.stage === 'interview') && String(q.round) === link.ref);
+/** The other half of tookItBack: the move this /back is about was not read yet, so there is nothing to say no to. */
+const isAboutTheMove = (link: LinkRow, issue: JiraIssue, c: JiraComment): boolean => tookItBack(link, issue, [c]) && movedSince(link, issue);
 
-const isQuestionLink = (l: LinkRow): boolean => l.role === 'questions' || l.role === 'design_questions';
-
-/** The questions a comment may answer: this item's round, or on the request itself whatever is open now. */
-async function openHere(d: PullDeps, link: LinkRow): Promise<QuestionRow[]> {
-  const all = await listQuestions(d.db, link.request_id);
-  return isQuestionLink(link) ? onlyRound(link, all) : openQuestions(all);
-}
-
-/**
- * A decision or an answer counts only for what this person could read when they gave it: the item made for that
- * decision, in the version Jira shows, before they wrote.
- */
-async function shownFor(d: PullDeps, link: LinkRow, role: LinkRole, ref: string, at: Date): Promise<LinkRow> {
-  const item = link.role === role && link.ref === ref ? link : (await linksOf(d.db, link.request_id)).find((l) => l.role === role && l.ref === ref);
-  if (!item?.issue_key || item.gone || !item.shown_at) throw new Refused('stale', 'What waits now is not in Jira yet. Its own item appears here in a moment: read that, then decide.');
-  if (at < item.shown_at) throw new Refused('stale', `Something newer came in after you wrote this. Read ${item.issue_key}, then decide.`);
-  return item;
-}
-
-const roundShown = async (d: PullDeps, link: LinkRow, open: readonly QuestionRow[], at: Date): Promise<void> => {
-  const q = open[0];
-  if (q) await shownFor(d, link, q.stage === 'clarify' ? 'questions' : 'design_questions', String(q.round), at);
-};
-
-async function runCommand(d: PullDeps, link: LinkRow, who: Actor, c: Exclude<Command, { word: 'unknown' }>, at: Date): Promise<void> {
-  const { engine } = d;
-  const id = link.request_id;
-  switch (c.word) {
-    case 'hold':
-      return engine.hold(id, who, true, c.rest);
-    case 'resume':
-      return engine.hold(id, who, false, c.rest);
-    case 'cancel':
-      return engine.cancel(id, who, c.rest);
-    case 'reopen':
-      return engine.reopen(id, who);
-    case 'retry':
-      return engine.retry(id, who);
-    case 'back':
-      return backFromJira(d, link, who, c.rest, at);
-    case 'build':
-      if (link.role !== 'story') throw new Refused('bad_request', 'Comment /build on the item of the story the Coding agent should write.');
-      return engine.askForCode(id, who, { refs: [link.ref], note: c.rest });
-    case 'approve':
-    case 'changes':
-      return decideFromJira(d, link, who, c.word === 'approve', c.rest, at);
-    case 'assume':
-    case 'recommended':
-    case 'answer': {
-      const open = await openHere(d, link);
-      await roundShown(d, link, open, at);
-      const answers = c.word === 'answer' || c.rest ? readAnswers(c.rest, open, true) : [];
-      if (answers === null) throw new Refused('bad_request', 'The answers could not be read. Write one numbered line for each question, eg “1. Yes, for all branches”, or letters, eg “1A 2C”.');
-      return engine.answer(id, who, { answers, assumeRest: c.word !== 'answer' });
-    }
-  }
-}
-
-/** Approve or ask for changes: on a decision's own item, or on the request for whatever waits now. */
-async function decideFromJira(d: PullDeps, link: LinkRow, who: Actor, approve: boolean, note: string, at: Date): Promise<void> {
-  const r = await findRequest(d.db, link.request_id);
-  const open = await openHere(d, link);
-  if (open[0]?.kind === 'readback' && (isQuestionLink(link) || link.role === 'root')) {
-    await roundShown(d, link, open, at);
-    return d.engine.answer(link.request_id, who, { answers: [{ questionId: open[0].id, ...(approve ? { selected: [WRITE] } : { other: note }) }] });
-  }
-  if (link.role === 'story') return reviewFromJira(d, link, who, approve, note, at);
-  if (link.role === 'release' || (link.role === 'root' && r?.stage === 'release')) {
-    if (r?.stage === 'release') await shownFor(d, link, 'release', '', at);
-    return releaseFromJira(d, link, who, approve, note, at);
-  }
-  const doc = link.role === 'brd' || (link.role === 'root' && r?.stage === 'brd_review') ? 'brd' : link.role === 'design' || (link.role === 'root' && r?.stage === 'design_review') ? 'architecture' : null;
-  if (!doc) throw new Refused('stale', `Nothing here is waiting for an approval. The request is at “${r ? STAGE_INFO[r.stage].label : ''}”.`);
-  const item = await shownFor(d, link, doc === 'brd' ? 'brd' : 'design', '', at);
-  return d.engine.decide(link.request_id, who, { doc, version: item.shown_version, approve, note, decidedAt: at });
-}
-
-async function readComment(d: PullDeps, link: LinkRow, c: JiraComment): Promise<void> {
+async function readComment(d: PullDeps, link: LinkRow, issue: JiraIssue, c: JiraComment): Promise<void> {
   const who = await actorOf(d.db, c.author);
   const command = readCommand(c.text);
   if (command?.word === 'unknown') {
-    await reply(d, link.issue_key ?? '', link, `${who.name}, FlightDeck does not know “/${command.rest}”. It knows /approve, /changes, /answer, /assume, /recommended, /build, /back, /hold, /resume, /cancel, /reopen and /retry.`);
+    await reply(d, link.issue_key ?? '', link, `${who.name}, FlightDeck does not know “/${command.rest}”. It knows ${KNOWN}.`);
     return;
   }
   if (command) {
+    if (command.word === 'back' && isAboutTheMove(link, issue, c)) return;
     await act(d, link, who, () => runCommand(d, link, who, command, new Date(c.created)));
     return;
   }
-  const open = isQuestionLink(link) ? await openHere(d, link) : [];
-  const answers = open.length && open[0]?.kind === 'question' ? readAnswers(c.text, open, false) : null;
-  if (answers) {
-    await act(d, link, who, async () => {
-      await roundShown(d, link, open, new Date(c.created));
-      await d.engine.answer(link.request_id, who, { answers });
-    });
-    return;
-  }
+  if ((await plainAnswer(d, link, who, c)) === 'answered') return;
   const where = link.role === 'root' ? '' : `(on ${link.issue_key ?? 'an item'}) `;
   await act(d, link, who, () => d.engine.comment(link.request_id, who, `${where}${c.text}`));
 }
@@ -192,7 +105,7 @@ async function readComments(d: PullDeps, link: LinkRow, issue: JiraIssue): Promi
   const seen = await commentsSeen(d.db, all.map((c) => c.id));
   for (const c of all) {
     if (seen.has(c.id)) continue;
-    if (!c.text.startsWith(MARK) && c.text.trim()) await readComment(d, link, c);
+    if (!c.text.startsWith(MARK) && c.text.trim()) await readComment(d, link, issue, c);
     await markComment(d.db, c.id, link.id);
   }
   return all;
@@ -206,57 +119,34 @@ function moverOf(issue: JiraIssue): { person: JiraPerson | null; at: Date } {
   return last && last.toStatus === issue.statusName ? { person: last.author, at: new Date(last.at) } : { person: null, at: new Date(issue.updated) };
 }
 
-/**
- * Moved to Done by mistake, and the same person wrote /back right after. Comments are read before moves, so there was
- * nothing to take back yet when that was read. The move is then no approval, and the push puts the item back.
- */
-function tookItBack(link: LinkRow, issue: JiraIssue, comments: readonly JiraComment[]): boolean {
-  if (link.role === 'root' || link.role === 'story' || issue.category !== 'done') return false;
-  const { person, at } = moverOf(issue);
-  return person !== null && comments.some((c) => c.author?.accountId === person.accountId && new Date(c.created) > at && readCommand(c.text)?.word === 'back');
-}
-
 async function moved(d: PullDeps, link: LinkRow, issue: JiraIssue, r: RequestRow): Promise<void> {
   const { person, at } = moverOf(issue);
   const who = await actorOf(d.db, person);
-  const say = (text: string): Promise<void> => reply(d, issue.key, link, text);
+  const say = (text: string): Promise<void> => reply(d, issue.key, link, `${who.name}, ${text}`);
   const toDone = issue.category === 'done';
   // Jira files "Rejected" and "Won't do" under done too. They end an item, and are nobody's yes.
   const dropped = toDone && isDropped(issue.statusName);
-  if (link.role === 'story') {
-    await act(d, link, who, () => d.engine.moveStory(r.id, who, link.ref, dropped ? 'removed' : STORY_STATUS[issue.category]));
-    return;
-  }
   // Whatever happens below, the push puts the item where the request says it belongs.
   await setDirty(d.db, r.id);
-  if (link.role === 'root') {
-    if (toDone && !isOver(r.stage)) return say(`${who.name}, this request is not finished: it is at “${STAGE_INFO[r.stage].label}”. It moves to Done by itself when every story is done and QA has accepted the result. To stop it, comment /cancel and the reason.`);
-    if (!toDone && r.stage === 'cancelled') await act(d, link, who, () => d.engine.reopen(r.id, who));
-    else if (!toDone && r.stage === 'done') return say(`${who.name}, this is done and accepted. To go on, move a story back or add a new one under this item.`);
-    return;
+  switch (link.role) {
+    case 'gate':
+      return gateMoved(d, link, issue, r, who, at);
+    case 'story':
+      if (dropped) return say(`“${issue.statusName}” changes nothing here: ${link.ref} is part of the approved spec. To leave it out, comment /changes at the gate that waits and say so, or /back to take the approval back.`);
+      return void (await act(d, link, who, () => d.engine.moveStory(r.id, who, link.ref, STORY_STATUS[issue.category])));
+    case 'questions':
+      if (!toDone || !(await openHere(d, link)) || isOver(r.stage)) return;
+      return say(dropped ? `“${issue.statusName}” answers nothing here, so this still waits. Answer in a comment, or comment /cancel and the reason to stop the request.` : 'this question has no answer yet. Answer it in a comment. This item then moves to Done by itself.');
+    default:
+      if (toDone && !isOver(r.stage)) return say(`this request is not finished: it is at “${labelOf(r.stage)}”. It moves to Done by itself when it is live. To stop it, comment /cancel and the reason.`);
+      if (!toDone && r.stage === 'not_taken') await act(d, link, who, () => d.engine.reopen(r.id, who));
+      else if (!toDone && r.stage === 'closed') return say('this is finished. For something more, make a new item in this project.');
   }
-  if (isQuestionLink(link)) {
-    const open = onlyRound(link, await listQuestions(d.db, r.id));
-    if (!toDone || open.length === 0 || isOver(r.stage)) return;
-    if (dropped) return say(`${who.name}, “${issue.statusName}” answers nothing here, so this still waits. Answer in a comment, or comment /cancel and the reason to stop the request.`);
-    if (open[0]?.kind === 'readback') await act(d, link, who, () => decideFromJira(d, link, who, true, '', at));
-    else return say(`${who.name}, these questions have no answers yet. Answer them in a comment, eg “1A 2C”, or comment ${link.role === 'questions' ? '/assume to go on with assumptions' : '/recommended to take the recommended options'}. This item then moves to Done by itself.`);
-    return;
-  }
-  if (link.role === 'release') return releaseMoved(d, link, issue, r, who, dropped, at);
-  const waiting = r.stage === (link.role === 'brd' ? 'brd_review' : 'design_review');
-  const approved = (await latestDoc(d.db, r.id, link.role === 'brd' ? 'brd' : 'architecture'))?.status === 'approved';
-  if (toDone && !dropped && !waiting && approved) return;
-  if (r.stage === 'cancelled' && (!toDone || dropped)) return dropped ? undefined : say(`${who.name}, this request is cancelled, so this stays closed. To go on with it, comment /reopen.`);
-  if (approved && (!toDone || dropped)) return say(`${who.name}, this was already approved, so it stays Done. If that was not meant, comment /back: it then waits for a decision again.`);
-  if (dropped && !waiting) return;
-  if (dropped) return say(`${who.name}, “${issue.statusName}” is not an approval, so this still waits. To ask for changes, comment /changes and say what should be different. To stop the request, comment /cancel and the reason.`);
-  if (toDone) await act(d, link, who, () => decideFromJira(d, link, who, true, '', at));
 }
 
 /** A move to Done that may be FlightDeck's own or this person's never counts. If it was theirs, they hear how to say so. */
 async function unsure(d: PullDeps, link: LinkRow, issue: JiraIssue): Promise<void> {
-  if (issue.category !== 'done' || isDropped(issue.statusName) || !GATES.includes(link.role) || !(await stillWaits(d, link))) return;
+  if (issue.category !== 'done' || isDropped(issue.statusName) || link.role !== 'gate' || !(await stillWaits(d, link))) return;
   const who = await actorOf(d.db, lastMove(issue)?.author ?? null);
   if (who.user) await reply(d, issue.key, link, `${who.name}, FlightDeck cannot tell this move from one of its own, because both use the same Jira account. So it did not count. If you approve this, comment /approve.`);
 }
@@ -289,8 +179,19 @@ export async function pullIssue(d: PullDeps, key: string, updated: string, joine
   await readKnown(d, link, issue);
 }
 
+/** An item of the flow before this one is left as it is. Whoever does something there hears once where the request goes on. */
+async function earlier(d: PullDeps, link: LinkRow, issue: JiraIssue): Promise<void> {
+  const all = await d.jira.comments(issue.key);
+  const seen = await commentsSeen(d.db, all.map((c) => c.id));
+  const said = all.filter((c) => !seen.has(c.id) && !c.text.startsWith(MARK));
+  if ((said.length > 0 || movedSince(link, issue)) && !all.some((c) => c.text.includes(EARLIER))) await reply(d, issue.key, link, `By the way, ${EARLIER}`);
+  for (const c of said) await markComment(d.db, c.id, link.id);
+  await patchLink(d.db, link.id, seenNow(issue));
+}
+
 /** Everything people did on an item since FlightDeck last read it, each thing as the person who did it. */
 async function readKnown(d: PullDeps, link: LinkRow, issue: JiraIssue): Promise<void> {
+  if (isEarlier(link)) return earlier(d, link, issue);
   const r = await findRequest(d.db, link.request_id);
   if (r && link.role === 'root' && link.origin === 'jira' && !link.shown_at) await greet(d, link, r);
   const comments = await readComments(d, link, issue);
@@ -314,40 +215,35 @@ async function readKnown(d: PullDeps, link: LinkRow, issue: JiraIssue): Promise<
 
 /** Whether a decision still waits on this item, so a deleted one must come back. */
 async function stillWaits(d: PullDeps, link: LinkRow): Promise<boolean> {
-  if (isQuestionLink(link)) return onlyRound(link, await listQuestions(d.db, link.request_id)).length > 0;
-  const stage = (await findRequest(d.db, link.request_id))?.stage;
-  return (link.role === 'brd' && stage === 'brd_review') || (link.role === 'design' && stage === 'design_review') || (link.role === 'release' && stage === 'release');
+  if (isEarlier(link)) return false;
+  if (link.role === 'questions') return (await openHere(d, link)) !== undefined;
+  const r = await findRequest(d.db, link.request_id);
+  return link.role === 'gate' && r !== null && isGateId(link.ref) && isOpenGate(r, link.ref);
 }
 
 /** An item FlightDeck does not find any more: deleted, moved away, or closed to its account. Jira answers the same to all three. */
 export async function pullGone(d: PullDeps, link: LinkRow): Promise<void> {
   const key = link.issue_key ?? '';
   if ((await d.jira.issue(key))?.key === key) return;
-  if (link.role === 'story') {
-    await d.engine.storyAway(link.request_id, SOMEONE, link.ref, true);
-    await patchLink(d.db, link.id, { gone: true });
-    return;
-  }
   const back = await stillWaits(d, link);
-  const what = link.role === 'root' ? `Deleted ${key}, this request’s item in Jira. The request goes on in FlightDeck only.` : `Deleted ${key} in Jira.${back ? ' A decision still waits on it, so FlightDeck makes it again.' : ''}`;
-  await d.engine.record(link.request_id, SOMEONE, 'jira_gone', what, { key });
+  const what = link.role === 'root' ? `Deleted ${key}, this request’s item in Jira. The request goes on in FlightDeck only.` : `Deleted ${key} in Jira.${back ? ' A decision still waits on it, so FlightDeck makes it again.' : link.role === 'story' ? ` ${link.ref} goes on in FlightDeck.` : ''}`;
+  await record(d, link.request_id, SOMEONE, 'jira_gone', what, { key });
   if (back) await removeLink(d.db, link.id);
   else await patchLink(d.db, link.id, { gone: true });
   await setDirty(d.db, link.request_id);
 }
 
 /**
- * It is there again (restored, moved back, or open to FlightDeck's account again). A story is first what it was before;
- * then what people did there meanwhile is read like any other change, under the same rules. It is marked as back
- * last, so a pass that fails on the way does all of this again.
+ * It is there again (restored, moved back, or open to FlightDeck's account again). What people did there meanwhile is
+ * read like any other change, under the same rules. It is marked as back last, so a pass that fails on the way does
+ * all of this again.
  */
 export async function pullBack(d: PullDeps, link: LinkRow): Promise<void> {
   const key = link.issue_key ?? '';
   const issue = await d.jira.issue(key);
   if (issue?.key !== key) return;
-  if (link.role === 'story') await d.engine.storyAway(link.request_id, SOMEONE, link.ref, false);
   await readKnown(d, link, issue);
-  await d.engine.record(link.request_id, SOMEONE, 'jira_back', `${key} is in Jira again.`, { key });
+  await record(d, link.request_id, SOMEONE, 'jira_back', `${key} is in Jira again.`, { key });
   await patchLink(d.db, link.id, { gone: false });
   await setDirty(d.db, link.request_id);
 }

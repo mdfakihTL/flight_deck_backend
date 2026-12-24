@@ -1,23 +1,23 @@
 # Mockups in the look of the real application
 
-For engineers, and for whoever looks after FlightDeck. When a request changes a screen TLE already has, POA draws the
-mockup on that screen as it is today, with the application’s own colours, menu, cards and buttons.
+For engineers, and for whoever looks after FlightDeck. When a request changes a screen TLE already has, the UX/UI
+agent’s Mockup Maker draws it on that screen as it is today, with the application’s own colours, menu, cards and buttons.
 
 ## How it works
 
 1. `npm run looks:sync` reads a checkout of the application’s frontend and writes `looks.local/<app>.json`: its
    stylesheet (built by its own Tailwind), its icons, and the markup of every screen without the logic.
-2. POA gets the list of screens while it reads a request, and names the one the request changes. Code checks that the
+2. The Specs & Architect agent gets the list of screens while it writes the BRD, and names the one the request changes. Code checks that the
    screen is on the list.
-3. For the mockup POA gets the markup of that screen. It writes plain HTML with the same class names.
-4. FlightDeck, not POA, puts in the stylesheet and the icons (`lookPage.ts`). So the colours are the real ones. A page
-   that is not made of the application’s classes goes back to POA (`lookProblems` in `looks.ts`).
+3. The Mockup Maker gets the markup of that screen. It writes plain HTML with the same class names.
+4. FlightDeck, not the agent, puts in the stylesheet and the icons (`lookPage.ts`). So the colours are the real ones. A page
+   that is not made of the application’s classes goes back (`lookProblems` in `looks.ts`).
 5. A dashed line marks what is new. The history says which screen the mockup was drawn on.
 
 | The request is about | The mockup |
 |---|---|
 | a screen on the list | that screen, with the change in it |
-| a new screen in an application on the list | the application’s look, taken from the screen POA says it should resemble |
+| a new screen in an application on the list | the application’s look, taken from the screen the BRD says it should resemble |
 | a new application | a plain sketch |
 | an application without a look | a plain sketch, and the history says that it is not in the application’s own look |
 

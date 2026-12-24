@@ -3,7 +3,7 @@ import type { Db } from '../src/db/db.js';
 import { askJson } from '../src/delivery/askAgent.js';
 import spec from '../src/delivery/deliveryAgents.json' with { type: 'json' };
 import { findRequest, insertRequest, type RequestRow } from '../src/delivery/deliveryRepo.js';
-import type { AgentId } from '../src/delivery/deliveryRules.js';
+import { AI_SUBAGENTS, MAIN_AGENTS, modelOf, type AgentId } from '../src/delivery/deliveryRules.js';
 import { AGENT_TOOLS, TOOL_NAMES, TOOLS } from '../src/delivery/tools/catalogue.js';
 import { runnersFor, type ToolSources } from '../src/delivery/tools/runners.js';
 import { createToolbox, MAX_ANSWER, MAX_USES } from '../src/delivery/tools/toolbox.js';
@@ -16,16 +16,17 @@ import { UpstreamError } from '../src/radar/upstream.js';
 import { z } from 'zod';
 import { testDb } from './helpers.js';
 
-const agents = spec.agents as { id: AgentId; job: string }[];
+const agents = spec.agents as { id: string; app: AgentId; job: string }[];
 
 describe('every agent has its own instructions and its own tools', () => {
   it('starts with who it is, and no two are alike', () => {
-    expect(new Set(agents.map((a) => a.job.slice(0, 60))).size).toBe(5);
-    for (const a of agents) for (const part of ['You are {name}: ', 'YOUR JOB', 'YOUR TOOLS', 'HOW YOU WORK', 'YOU NEVER']) expect(a.job, a.id).toContain(part);
+    expect(new Set(agents.map((a) => a.job)).size).toBe(agents.length);
+    expect(agents.map((a) => a.app).sort()).toEqual([...MAIN_AGENTS, ...AI_SUBAGENTS].sort());
+    for (const a of agents) expect(a.id).toBe(modelOf(a.app));
+    for (const a of agents) for (const part of ['You are {name}: ', 'YOUR JOB', 'HOW YOU WORK', 'YOU NEVER']) expect(a.job, a.id).toContain(part);
   });
   it('is told of exactly the tools it has', () => {
-    expect(new Set(Object.values(AGENT_TOOLS).map((t) => [...t].sort().join())).size).toBe(5);
-    for (const a of agents) expect(TOOL_NAMES.filter((t) => a.job.includes(t)).sort(), a.id).toEqual([...AGENT_TOOLS[a.id]].sort());
+    for (const a of agents) expect(TOOL_NAMES.filter((t) => a.job.includes(t)).sort(), a.id).toEqual([...(AGENT_TOOLS[a.app] ?? [])].sort());
   });
   it('and every tool can only look', () => {
     for (const name of TOOL_NAMES) expect(name).toMatch(/^(ask|find|look|search|what|read|list)_/);
@@ -33,7 +34,7 @@ describe('every agent has its own instructions and its own tools', () => {
 });
 
 describe('a toolbox', () => {
-  const box = (over = {}) => createToolbox('flightdeck-coder', { list_code_files: async (i) => `files with ${i.contains}`, read_code_file: async (i) => `text of ${i.path}`, ask_project_memory: async () => 'not for the coder', ...over });
+  const box = (over = {}) => createToolbox('coding', { list_code_files: async (i) => `files with ${i.contains}`, read_code_file: async (i) => `text of ${i.path}`, ask_project_memory: async () => 'not for the coder', ...over });
 
   it('holds only what this agent has and what works today', () => {
     expect(box().specs.map((s) => s.function.name)).toEqual(['list_code_files', 'read_code_file']);
@@ -82,7 +83,7 @@ function scripted(turns: (Partial<Turn> | string)[]): { chat: OpenWebUIClient; s
 const wants = (path: string): Partial<Turn> => ({ toolCalls: [{ id: `id-${path}`, name: 'read_code_file', arguments: JSON.stringify({ path }) }] });
 
 describe('an agent with tools', () => {
-  const box = () => createToolbox('flightdeck-coder', { read_code_file: async (i) => `text of ${i.path}` });
+  const box = () => createToolbox('coding', { read_code_file: async (i) => `text of ${i.path}` });
 
   it('looks things up, then answers from what it found', async () => {
     const { chat, seen } = scripted([wants('a.ts'), wants('b.ts'), 'Done.']);
@@ -158,7 +159,7 @@ describe('an agent with tools', () => {
     const { chat, seen } = scripted(['x']);
     expect(await withTools(chat, box()).chat('m', 'Job', { noTools: true })).toBe('without tools');
     expect(seen).toHaveLength(0);
-    expect(withTools(chat, createToolbox('flightdeck-coder', {}))).toBe(chat);
+    expect(withTools(chat, createToolbox('coding', {}))).toBe(chat);
   });
 });
 
@@ -172,7 +173,7 @@ describe('tool calls through Open WebUI', () => {
     return { client, sent };
   };
   const data = (delta: object): string => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`;
-  const tools = createToolbox('flightdeck-coder', { read_code_file: async () => '' }).specs;
+  const tools = createToolbox('coding', { read_code_file: async () => '' }).specs;
 
   it('reads a call from a stream and keeps the model’s signature on it', async () => {
     const call = { extra_content: { google: { thought_signature: 'sig' } }, function: { name: 'read_code_file', arguments: '{"path":"a"}' }, id: 'c1', type: 'function' };
@@ -212,12 +213,12 @@ describe('what stands behind the tools', () => {
   const opened: string[] = [];
   const sources = (over: Partial<ToolSources> = {}): ToolSources => ({
     db, request, memory, projects: memory.projects, whole: true, onRead: (p) => opened.push(p),
-    host: { home: 'github', repo: 'tle/x', tree: async () => ({ commit: 'abcdef1234567', paths: ['src/a.ts', 'README.md'], taken: [] }), read: async (p) => (p === 'src/a.ts' ? 'if (a < b) {}' : null), propose: async () => '' },
+    host: { home: 'github', repo: 'tle/x', tree: async () => ({ commit: 'abcdef1234567', paths: ['src/a.ts', 'README.md'], taken: [] }), read: async (p) => (p === 'src/a.ts' ? 'if (a < b) {}' : null), commit: async () => 'c', changes: async () => null, openPull: async () => '', merge: async () => undefined },
     ...over,
   });
   beforeAll(async () => {
     db = await testDb();
-    const add = (title: string) => insertRequest(db, { title, source: 'Remind learners to pay their fees', origin: 'flightdeck', askedBy: null, askedByName: 'Asha', key: null });
+    const add = (title: string) => insertRequest(db, { title, source: 'Remind learners to pay their fees', origin: 'flightdeck', askedBy: null, askedByName: 'Asha', askerId: 'asha', channel: 'gchat', priority: 'normal', dept: 'tech', projects: [], piiRemoved: 0, key: null });
     await add('Fee reminder');
     request = (await findRequest(db, (await add('Another')).row.id)) as RequestRow;
   });
@@ -246,7 +247,7 @@ describe('what stands behind the tools', () => {
   });
   it('counts a file as read only when the agent saw all of it', async () => {
     const long = 'const line = 1;\n'.repeat(3_000);
-    const r = runnersFor(sources({ host: { home: 'github', repo: 'tle/x', tree: async () => ({ commit: 'abcdef1234567', paths: ['long.ts'], taken: [] }), read: async () => long, propose: async () => '' } }));
+    const r = runnersFor(sources({ host: { home: 'github', repo: 'tle/x', tree: async () => ({ commit: 'abcdef1234567', paths: ['long.ts'], taken: [] }), read: async () => long, commit: async () => 'c', changes: async () => null, openPull: async () => '', merge: async () => undefined } }));
     const answer = (await r.read_code_file?.({ path: 'long.ts' })) ?? '';
     expect(answer).toMatch(/^long\.ts is long, so this is only its first part\. You cannot replace/);
     expect(answer.length).toBeLessThanOrEqual(MAX_ANSWER);

@@ -44,6 +44,8 @@ export interface JiraIssue {
   updated: string;
   creator: JiraPerson | null;
   attachments: JiraAttachment[];
+  /** The name of its priority, eg High. Empty when the project has none. */
+  priority: string;
   changes: JiraChange[];
 }
 
@@ -149,6 +151,7 @@ export function readIssue(raw: unknown): JiraIssue {
     updated: str(f.updated),
     creator: makerOf(f),
     attachments: arr(f.attachment).map(obj).map((a) => ({ id: str(a.id), name: str(a.filename), size: Number(a.size) || 0, author: personOf(a.author) })),
+    priority: str(obj(f.priority).name),
     changes: arr(obj(o.changelog).histories).map(obj).map((h) => {
       const items = arr(h.items).map(obj);
       const moved = items.find((i) => str(i.field) === 'status');
@@ -250,7 +253,7 @@ export function createJiraClient(cfg: JiraConfig, fetchImpl: Fetch = fetch, slee
       throw new UpstreamError('jira', `More than ${PAGE * MAX_PAGES} Jira items matched one search.`);
     },
     async issue(key) {
-      const fields = 'summary,description,status,issuetype,parent,labels,created,updated,creator,reporter,attachment';
+      const fields = 'summary,description,status,issuetype,parent,labels,created,updated,creator,reporter,attachment,priority';
       const raw = await orNull(call('GET', `${at(key)}?fields=${fields}&expand=changelog`));
       return raw === null ? null : readIssue(raw);
     },

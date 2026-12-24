@@ -5,20 +5,26 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readMarkup, routesOf } from '../scripts/looks/markup.js';
 import { lookFor, loadLooks, lookProblems, lookText, screenList } from '../src/delivery/looks.js';
 import { classesIn, cssFor, dressMockup } from '../src/delivery/lookPage.js';
-import { AnalysisSchema, analysisProblems, drawMockup, readRequest, type Analysis } from '../src/delivery/poa.js';
+import { writeBrd, type Analysis } from '../src/delivery/specs.js';
+import { NOTHING_READ } from '../src/delivery/gather.js';
+import { drawMockup } from '../src/delivery/uxui.js';
 import { allLooks, hasLooksTable, listLooks, saveLook } from '../src/delivery/looksRepo.js';
-import { analysis, ASKED, fakeChat } from './deliveryFakes.js';
+import { ASKED, brd, design, fakeChat } from './deliveryFakes.js';
 import { testDb } from './helpers.js';
 import { CSS, DRAWN, look } from './lookFakes.js';
 
-const checked = (over: Record<string, unknown> = {}): Analysis => ({ ...AnalysisSchema.parse(analysis(over)), memoryChecked: true }) as Analysis;
+const blank = { today: '', like: '' };
+const checked = (over: Record<string, unknown> = {}): Analysis => {
+  const a = brd(over) as unknown as Analysis;
+  return { ...a, screens: a.screens.map((x) => ({ ...blank, ...x })), requirements: a.requirements.map((r) => ({ ...r, source: 'stated' as const })), memoryChecked: true };
+};
 describe('which screens a mockup starts from', () => {
   it('lists every screen of every app it knows', () => {
     expect(screenList([look])).toBe('library /books: Books: Find a book\nlibrary /fees: Fees: Fees and reminders');
     expect(screenList([])).toBe('');
   });
 
-  it('takes the screen POA named, else the nearest one of the same app as an example', () => {
+  it('takes the screen the BRD named, else the nearest one of the same app as an example', () => {
     const named = lookFor([look], checked({ screens: [{ name: 'Books', purpose: 'Find one', today: 'library /books' }] }));
     expect(named).toMatchObject({ changed: ['/books'], screens: [{ path: '/books' }] });
     const fresh = lookFor([look], checked({ projects: [{ name: 'Library portal', why: 'x' }], screens: [{ name: 'Reminders sent', purpose: 'See the fees reminders' }] }));
@@ -91,35 +97,32 @@ describe('the page in the app’s own look', () => {
   });
 });
 
-describe('POA draws from the real screen', () => {
-  const read = { title: ASKED.title, source: ASKED.text, answers: '', caseFile: '', memory: null, context: null, past: null, projects: '', lastRound: false };
-
-  it('is shown the screens while reading, and may only name one of them', async () => {
-    const chat = fakeChat({ read: (_p, n) => analysis({ screens: [{ name: 'Fees', purpose: 'x', today: n === 1 ? 'library /nowhere' : 'library /fees', like: n === 1 ? 'library /neither' : '' }] }) });
-    const got = await readRequest(chat, { ...read, screens: screenList([look]) });
+describe('the mockup starts from the real screen', () => {
+  it('is shown the screens while writing the BRD, and may only name one of them', async () => {
+    const chat = fakeChat({ brd: (_p, n) => brd({ screens: [{ name: 'Fees', purpose: 'x', today: n === 1 ? 'library /nowhere' : 'library /fees', like: n === 1 ? 'library /neither' : '' }] }) });
+    const got = await writeBrd(chat, { title: 'Fees', source: ASKED, research: null, answers: '', got: NOTHING_READ, screens: screenList([look]), feedback: '', previous: '', mayAsk: true });
     expect(chat.prompts[0]?.prompt).toMatch(/<screens>[\s\S]*library \/fees/);
     expect(chat.prompts[1]?.prompt).toMatch(/APP ERROR[\s\S]*library \/nowhere[\s\S]*library \/neither/);
     expect(got.value.screens[0]?.today).toBe('library /fees');
-    expect(analysisProblems(AnalysisSchema.parse(analysis()), ASKED.text, false)).toEqual([]);
   });
 
   it('cuts whole files, not the prompt, when the BRD is long', async () => {
-    const long = { ...look, files: { ...look.files, 'src/Fees.tsx': 'f'.repeat(20_000), 'src/Nav.tsx': 'n'.repeat(30_000) } };
+    const long = { ...look, files: { ...look.files, 'src/Fees.tsx': 'f'.repeat(20_000), 'src/Nav.tsx': 'n'.repeat(50_000) } };
     const requirements = Array.from({ length: 20 }, (_, i) => ({ id: `R${i + 1}`, text: 'x'.repeat(490), quote: '', priority: 'must', acceptance: Array.from({ length: 5 }, () => 'y'.repeat(490)) }));
     const a = checked({ requirements, screens: [{ name: 'Fees', purpose: 'x', today: 'library /fees' }] });
     const chat = fakeChat({ mockup: DRAWN });
-    await drawMockup(chat, a, 'Fees', '', lookFor([long], a));
+    await drawMockup(chat, { analysis: a, title: 'Fees', design, feedback: '', chosen: lookFor([long], a) });
     expect(chat.prompts[0]?.prompt).toMatch(/Left out, too long: src\/Nav\.tsx\n=== END DATA \w+ ===$/);
   });
 
   it('gets the markup of that screen and answers in its look', async () => {
     const chat = fakeChat({ mockup: DRAWN });
     const a = checked({ screens: [{ name: 'Fees', purpose: 'x', today: 'library /fees' }] });
-    const got = await drawMockup(chat, a, 'Fees', '', lookFor([look], a));
+    const got = await drawMockup(chat, { analysis: a, title: 'Fees', design, feedback: '', chosen: lookFor([look], a) });
     expect(chat.prompts[0]?.prompt).toMatch(/Fees and reminders/);
     expect(chat.prompts[0]?.prompt).not.toMatch(/Find a book/);
     expect(got.value).toMatch(/--primary:228/);
-    const plain = await drawMockup(fakeChat(), a, 'Fees', '', null);
+    const plain = await drawMockup(fakeChat(), { analysis: a, title: 'Fees', design, feedback: '', chosen: null });
     expect(plain.value).not.toMatch(/--primary/);
   });
 });

@@ -1,7 +1,7 @@
 # Context and memory
 
 Models remember nothing between two calls. Everything an agent knows is put together fresh for each job by
-`gather.ts`, the same way for all five delivery agents.
+`gather.ts`, the same way for every main agent. A subagent gets only what its part of the job needs.
 
 ## What every job is given
 
@@ -15,13 +15,15 @@ Models remember nothing between two calls. Everything an agent knows is put toge
 
 On top of these come the documents the job works from, for example the approved BRD for the Testing agent.
 
-- **The question to project memory** is different for each agent (`memoryQuestion` in `deliveryAgents.json`). For a job
+- **The question to project memory** is different for each agent (`MEMORY_QUESTION` in `gather.ts`). For a job
   on one story it is about that story, not about the whole request. Only the title and a short summary are sent,
   cleaned of personal details, never the whole request.
-- **When project memory does not answer**, the job goes on without it and says so. POA then never marks anything as
-  “already there”.
-- **One exception: the mockup.** POA draws it right after reading, from what it just wrote down and the markup of the
-  screen it changes ([looks.md](looks.md)). It gets no other blocks.
+- **When project memory does not answer**, the job goes on without it and says so. Nothing is then called
+  “already there” unless a tool shows it.
+- **The mockup.** The Mockup Maker gets the BRD’s needs, the UX/UI agent’s design and the markup of the screen it changes
+  ([looks.md](looks.md)), and no other blocks.
+- **The Context Agent’s page.** When a repository is connected and changed since it was last read, its Schematic Writer sums
+  it up on one page (`repo_context`). AWS DevOps works it into `context.md`, which goes into the story branch.
 - **Limits.** Each block has a size limit, so one long file cannot push out the rest.
 
 ## What an agent looks up by itself
@@ -33,16 +35,14 @@ an answer is refused and written again, so nothing is looked up twice.
 ## What is kept
 
 `delivery_runs` stores for every job, also one whose answer was refused, the prompt, the answer, the question to project memory with its reply and
-confidence, which business context was used, which earlier requests, and every look-up with a tool. In the app it is under “What the agents
-read” on each request. The Orchestrator page shows how often each agent had something from each source.
+confidence, which business context was used, which earlier requests, and every look-up with a tool, with tokens and cost.
 
 ## Who may see what
 
-- POA’s words go straight to the person who asked. If that person may not see other people’s requests, POA gets only
-  the name and stage of those, not what they were about. The same goes for projects: only the name of another person’s
+- What Intake and Requirements write goes straight to the person who asked. If that person may not see other people’s
+  requests, these two get only the name and stage of those, not what they were about. The same goes for projects: only the name of another person’s
   project, never its repository or its history.
 - The Coding agent never gets the hidden tests. When its code fails one, it hears what is wrong, not which test said so.
-- What a job read is shown only to seats that follow every request.
 
 ## The Radar’s agents
 
@@ -51,6 +51,6 @@ They get their card, project memory and business context in the same way (`src/r
 
 ## Add something
 
-- **A new source for every agent:** add it in `gather.ts`, `Gathered` and `sharedBlocks` in `shared.ts`. The test
-  “gives every agent the same four sources” in `test/crewFlow.test.ts` shows what to extend.
+- **A new source for every agent:** add it in `gather.ts`, `Gathered` and `sharedBlocks` in `shared.ts`. `test/floorFlow.test.ts` shows
+  what each job is asked.
 - **A fact all agents should know:** add it as business context in the app. No code needed.

@@ -5,16 +5,17 @@ its code should live, makes the repository there, pushes approved code to it, an
 
 ## What happens, step by step
 
-1. **POA sees that it is a new project** and gives it a short name, for example `visitor-log`. It asks: *GitHub or
-   in-house AWS (CodeCommit)?* Someone has to pick one. “Go on with assumptions” does not work for this question. It can
-   be answered in the app or in Jira.
-2. **The choice is written down** as a project (`delivery_projects`). Nothing is made outside FlightDeck yet.
-3. **The build starts.** When a developer or tech lead asks the Coding agent for the first code, or presses “Make the
-   private repository now”, the repository is made. Until then they can still change its name or place.
-4. **The Coding agent reads the repository**, writes the story, and the Testing agent checks it. A person reviews it.
-5. **“Push to GitHub for review”** (or CodeCommit) puts the approved code on a branch of its own, `feature/REQ-1001-S1`,
-   with a pull request. People merge it. FlightDeck never merges and never writes to the main branch.
-6. **Every agent reads the project’s record before its next job**: where the code is, and what was pushed when. A later
+1. **The Requirements agent sees that it is a new project** and gives it a short name, for example `visitor-log`.
+2. **After H2**, before the first branch, the AWS DevOps agent asks the tech lead: *GitHub or in-house AWS (CodeCommit)?*
+   It can be answered in the app or in Jira. The choice is written down as a project (`delivery_projects`).
+3. **The private repository is made** there at once. If that place is not connected, the choice is kept and the code stays in
+   FlightDeck.
+4. **The story branch** is made, for example `feature/req-1001-visitor-log`, with the spec pack in `.pipeline/`. The hidden
+   tests are never in it.
+5. **After the build** the code is on that branch, the spec pack is gone from it, and a pull request is open.
+6. **When the reviewer approves at H4**, FlightDeck merges the pull request in a repository **it made**. In a repository of
+   the team’s it never merges: the pull request stays a draft, and the developer says when it is merged.
+7. **Every agent reads the project’s record before its next job**: where the code is, and what was pushed when. A later
    request about the same project works in the same repository.
 
 | | GitHub | In-house AWS (CodeCommit) |
@@ -22,7 +23,7 @@ its code should live, makes the repository there, pushes approved code to it, an
 | Repository | Private | Private to the AWS account |
 | Branches at the start | `main` | `master`, `uat`, `dev`, as TLE’s standards ask |
 | Work starts from | `main` | `dev` |
-| Pull request | A draft. On GitHub’s free plan private repositories have no drafts: then its title starts with “Draft:” | CodeCommit has no drafts: its title starts with “Draft:” |
+| Pull request in a team’s repository | A draft. On GitHub’s free plan private repositories have no drafts: then its title starts with “Draft:” | CodeCommit has no drafts: its title starts with “Draft:” |
 
 ## Which repositories FlightDeck can touch
 
@@ -66,7 +67,7 @@ it at every start and never saves or prints it.
     { "Sid": "WorkInItsOwn", "Effect": "Allow",
       "Action": ["codecommit:GetRepository", "codecommit:GetBranch", "codecommit:CreateBranch", "codecommit:CreateCommit",
         "codecommit:GetCommit", "codecommit:GetDifferences", "codecommit:GetFile", "codecommit:GetMergeConflicts",
-        "codecommit:ListPullRequests", "codecommit:GetPullRequest", "codecommit:CreatePullRequest"],
+        "codecommit:ListPullRequests", "codecommit:GetPullRequest", "codecommit:CreatePullRequest", "codecommit:MergePullRequestByThreeWay"],
       "Resource": "arn:aws:codecommit:ap-south-1:ACCOUNT_ID:*",
       "Condition": { "StringEquals": { "aws:ResourceTag/made-by": "flightdeck" } } }
   ]
@@ -77,18 +78,18 @@ FlightDeck gives every repository it makes the tag `made-by: flightdeck`, so wit
 all others. **This policy and the whole CodeCommit part have been tested against a stand-in, not against a real AWS
 account yet.** Try them on one test repository first.
 
-There is no right to merge, to delete, or to change a setting in the list. Add an approval rule on `dev`, `uat` and
+There is no right to delete, or to change a setting in the list. Add an approval rule on `dev`, `uat` and
 `master` as for any other TLE repository.
 
 ## The team’s project memory
 
 FlightDeck may only **read** the team’s project memory (the graph of TLE’s code). It cannot add a project there. So:
 
-- FlightDeck keeps its own record of each new project, and all five agents read that before every job.
+- FlightDeck keeps its own record of each new project, and every main agent reads that before its job.
 - Tell the owner of the project memory about a new repository, so they can add it.
 - FlightDeck looks for it there by itself, at most every ten minutes when an agent works on the project. It looks for the
   name with `_` in place of `-`, for example `visitor_log`. Once it is there, the agents ask it questions about the
-  project like about any other. The Orchestrator page and the request show when that is so.
+  project like about any other.
 
 ## When something is wrong
 
@@ -98,4 +99,4 @@ FlightDeck may only **read** the team’s project memory (the graph of TLE’s c
 | “GitHub refused FlightDeck’s token” | It has run out. Start `npm run local` again, or set a new token |
 | “There is a repository called … already” | Choose another name on the request |
 | “AWS refused FlightDeck’s login” | Sign in to AWS again and check with `aws sts get-caller-identity` |
-| “People have worked on the branch” | Somebody added a commit to FlightDeck’s branch. Take the files from FlightDeck and put them in by hand |
+| “People have worked on the branch” | Somebody added a commit to the story branch. Take the build choice back and choose “I’ll build it” |

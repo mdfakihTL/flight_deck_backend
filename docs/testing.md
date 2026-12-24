@@ -36,17 +36,16 @@ into that limit. `npm run local` raises it.
 
 ## Tests of the software that requests produce
 
-For each request the Testing agent writes a smoke test and a load test into the test plan. In build and release, a
-developer, tech lead or QA runs them from the request’s page against a **test site** on the server’s list
-(`CHECK_TARGETS`). They are plain GETs without a sign-in: at most 8 pages, or 20 users for 30 seconds. The result is
-kept with the request. QA cannot accept a result while the last smoke test of any site on that list failed, and the
-history says so when none passed since the result came to QA.
+The Hidden Test Writer writes acceptance tests, a smoke test and a load test from the BRD, before any code. After the
+review the Testing agent judges the code against the hidden tests **by reading it**; every report says that nothing was run.
 
-The hidden acceptance tests are Given/When/Then text. The Testing agent judges them by reading the code. Running them
-is up to the project’s own pipeline and to QA on the test site.
+From H4 on, QA, a developer or the tech lead can type `/agent test smoke`, `load` or `all`. That runs plain GETs without
+a sign-in against the first **test site** in `CHECK_TARGETS`: at most 8 pages, or 20 users for 30 seconds. With no test site set
+up it says so and runs nothing. Running the acceptance tests is up to the project’s own pipeline and to QA on the test site.
 
 ## Writing tests here
 
-- Whole flows go through the API: `test/deliveryPipeline.test.ts` and `test/crewFlow.test.ts`.
+- Whole flows go through the API: `test/floorFlow.test.ts` walks every step, `test/floorRules.test.ts` checks the walls, taking
+  back, budgets and failures. `test/floorKit.ts` has the words for it: `k.to('h4')`, `k.gate('farah', id, 'Approve')`.
 - `test/deliveryFakes.ts` has a good answer for every agent job; `chat.set('code', …)` replaces one.
 - `test/fakeJira.ts` is a Jira that people can work in: move, comment, edit, delete.

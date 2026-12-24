@@ -1,7 +1,7 @@
 import { isTimeout, readCapped, UpstreamError, type Fetch } from '../radar/upstream.js';
-import { asText, assertFree, assertOurs, MAX_FILE_BYTES, nameTaken, readable, type CodeHome, type CodeHost, type MadeRepository, type NewRepository } from './codeHost.js';
+import { asText, assertFree, assertOurs, MAX_CHANGED_FILES, MAX_FILE_BYTES, nameTaken, PACK_FOLDER, readable, signed, sortChanges, type CodeHome, type CodeHost, type MadeRepository, type NewRepository } from './codeHost.js';
 
-/** GitHub as a home for code, through its API. A change arrives as a branch and a draft pull request. */
+/** GitHub as a home for code, through its API. A change arrives as a branch and a pull request. */
 
 export interface GitHubAccount {
   token: string;
@@ -27,6 +27,8 @@ const pause = (ms: number): Promise<void> => new Promise((done) => setTimeout(do
 const reason = (status: number, body: unknown): string => {
   if (status === 401) return 'GitHub refused FlightDeck’s token: it is wrong or has run out. Check GITHUB_TOKEN on the server, then start it again.';
   if (status === 403) return 'FlightDeck’s GitHub token may not do this. It needs read and write on contents and pull requests, and on administration to make repositories.';
+  if (status === 409) return 'The branch changed after it was reviewed, or GitHub was busy with it.';
+  if (status === 405) return `GitHub would not merge it: ${str(obj(body).message).slice(0, 200) || 'a rule of the repository, or a conflict'}.`;
   if (status === 404) return 'GitHub does not show this repository, branch or file to FlightDeck’s token.';
   return `GitHub answered with an error (HTTP ${status})${str(obj(body).message) ? `: ${str(obj(body).message).slice(0, 200)}` : '.'}`;
 };
@@ -72,6 +74,13 @@ export function createGitHubHost(cfg: { repo: string; token: string; baseBranch:
   // An empty repository answers 409 where a missing branch answers 404: neither has a commit.
   const headOf = async (branch: string): Promise<string | null> => str(obj(obj(await orNull(call('GET', `/git/ref/heads/${pathIn(branch)}`))).object).sha) || null;
   const at = (path: string, commit: string): Promise<unknown> => orNull(call('GET', `/contents/${pathIn(path)}?ref=${commit}`));
+  const owner = cfg.repo.split('/')[0] ?? '';
+  const openPullOf = async (branch: string): Promise<Obj> => obj(arr(await call('GET', `/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`))[0]);
+  const read: CodeHost['read'] = async (path, commit) => {
+    if (readable([path]).length === 0) return null;
+    const f = obj(await at(path, commit));
+    return f.type !== 'file' || Number(f.size) > MAX_FILE_BYTES ? null : asText(path, Buffer.from(str(f.content), 'base64'));
+  };
 
   return {
     home: 'github',
@@ -84,31 +93,55 @@ export function createGitHubHost(cfg: { repo: string; token: string; baseBranch:
       // A link could point at a file that stays closed, so it is taken but never read.
       return { commit, taken: blobs.map((x) => str(x.path)), paths: readable(blobs.filter((x) => x.mode !== LINK).map((x) => str(x.path))) };
     },
-    async read(path, commit) {
-      if (readable([path]).length === 0) return null;
-      const f = obj(await at(path, commit));
-      return f.type !== 'file' || Number(f.size) > MAX_FILE_BYTES ? null : asText(path, Buffer.from(str(f.content), 'base64'));
+    read,
+    async commit(c) {
+      if (c.branch === cfg.baseBranch) throw new UpstreamError('github', 'FlightDeck never writes to the base branch.', 400);
+      const there = await headOf(c.branch);
+      if (there && there !== c.from) assertOurs(there, str(obj(await call('GET', `/git/commits/${there}`)).message), c);
+      await assertFree(c.files, async (path) => (await at(path, c.from)) !== null);
+      const parent = there ?? c.from;
+      // Only what is really there can go.
+      const gone = (await Promise.all((c.remove ?? []).map(async (path) => ((await at(path, parent)) === null ? null : path)))).filter((p) => p !== null);
+      if (c.files.length === 0 && gone.length === 0) return parent;
+      const tree = str(obj(await call('POST', '/git/trees', {
+        base_tree: parent,
+        tree: [...c.files.map((f) => ({ path: f.path, mode: '100644', type: 'blob', content: f.content })), ...gone.map((path) => ({ path, mode: '100644', type: 'blob', sha: null }))],
+      })).sha);
+      const commit = str(obj(await call('POST', '/git/commits', { message: signed(c.message), tree, parents: [parent] })).sha);
+      if (there) await call('PATCH', `/git/refs/heads/${pathIn(c.branch)}`, { sha: commit, force: false });
+      else await call('POST', '/git/refs', { ref: `refs/heads/${c.branch}`, sha: commit });
+      return commit;
     },
-    async propose(p) {
-      if (p.branch === cfg.baseBranch) throw new UpstreamError('github', 'FlightDeck never writes to the base branch.', 400);
-      const there = await headOf(p.branch);
-      if (there) assertOurs(str(obj(await call('GET', `/git/commits/${there}`)).message), p);
-      await assertFree(p.files, async (path) => (await at(path, p.commit)) !== null);
-      const parent = there ?? p.commit;
-      const tree = str(obj(await call('POST', '/git/trees', { base_tree: parent, tree: p.files.map((f) => ({ path: f.path, mode: '100644', type: 'blob', content: f.content })) })).sha);
-      const commit = str(obj(await call('POST', '/git/commits', { message: p.message, tree, parents: [parent] })).sha);
-      if (there) await call('PATCH', `/git/refs/heads/${pathIn(p.branch)}`, { sha: commit, force: false });
-      else await call('POST', '/git/refs', { ref: `refs/heads/${p.branch}`, sha: commit });
-      const owner = cfg.repo.split('/')[0] ?? '';
-      const open = obj(arr(await call('GET', `/pulls?state=open&head=${encodeURIComponent(`${owner}:${p.branch}`)}`))[0]);
+    async changes(branch) {
+      const head = await headOf(branch);
+      if (!head) return null;
+      const files = arr(obj(await call('GET', `/compare/${pathIn(cfg.baseBranch)}...${head}`)).files).map(obj).filter((f) => f.status !== 'removed' && !str(f.filename).startsWith(PACK_FOLDER));
+      return sortChanges(head, await Promise.all(files.map(async (f, n) => {
+        const path = str(f.filename);
+        const there = n < MAX_CHANGED_FILES ? obj(await at(path, head)) : {};
+        // Over a megabyte GitHub sends no content: then nobody has read it.
+        return { path, added: f.status === 'added', bytes: there.type === 'file' && str(there.content) ? Buffer.from(str(there.content), 'base64') : null };
+      })));
+    },
+    async openPull(p) {
+      const open = await openPullOf(p.branch);
       if (str(open.html_url)) return str(open.html_url);
-      const ask = (draft: boolean): Promise<unknown> => call('POST', '/pulls', { title: `${draft ? '' : 'Draft: '}${p.title}`.slice(0, 200), head: p.branch, base: cfg.baseBranch, body: p.body, draft });
+      const ask = (draft: boolean, title: string): Promise<unknown> => call('POST', '/pulls', { title: title.slice(0, 200), head: p.branch, base: cfg.baseBranch, body: p.body, draft });
       // A private repository on GitHub's free plan takes no drafts: there the title says it.
-      const made = await ask(true).catch((e: unknown) => {
-        if (e instanceof UpstreamError && e.status === 422) return ask(false);
+      const made = await ask(p.draft, p.title).catch((e: unknown) => {
+        if (p.draft && e instanceof UpstreamError && e.status === 422) return ask(false, `Draft: ${p.title}`);
         throw e;
       });
       return str(obj(made).html_url);
+    },
+    async merge(branch, head, message) {
+      // Merged before, by us just before something broke, or by people: all of it is in the base branch.
+      const behind = obj(await orNull(call('GET', `/compare/${pathIn(cfg.baseBranch)}...${head}`)));
+      if (behind.ahead_by === 0) return;
+      if ((await headOf(branch)) !== head) throw new UpstreamError('github', 'The branch changed after it was reviewed.', 409);
+      const n = Number((await openPullOf(branch)).number);
+      if (!n) throw new UpstreamError('github', 'The pull request was closed without a merge.', 405);
+      await call('PUT', `/pulls/${n}/merge`, { merge_method: 'merge', commit_title: message.slice(0, 200), sha: head });
     },
   };
 }

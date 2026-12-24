@@ -1,0 +1,131 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import type { CodeRow } from '../src/delivery/codeRepo.js';
+import { codeProblems, onTop, writeCode, type CodeChange, type CodeFile, type CodeInputs } from '../src/delivery/coder.js';
+import type { StoryRow } from '../src/delivery/deliveryRepo.js';
+import { builtFiles, lastVersion } from '../src/delivery/jobs/build.js';
+import { runnersFor, type ToolSources } from '../src/delivery/tools/runners.js';
+import type { OpenWebUIClient } from '../src/radar/openWebUI.js';
+import { checkReply, codeReply, fakeChat, fakeRepo } from './deliveryFakes.js';
+import { floorKit, type Kit } from './floorKit.js';
+
+const file = (path: string, content: string, action: CodeFile['action'] = 'new'): CodeFile => ({ path, content, action });
+const story = (ref: string): StoryRow => ({ ref, title: ref, status: 'doing', detail: { acceptance: ['It is sent'] } }) as StoryRow;
+const row = (id: number, ref: string, files: CodeFile[], over: Partial<CodeRow> = {}): CodeRow => ({ id: String(id), story_ref: ref, version: 1, status: 'checked', feedback: '', files, covers: [], packages: [], ...over }) as CodeRow;
+const test1 = file('src/a.test.ts', "it('sends one', () => undefined);\n");
+const last = { files: [file('src/a.ts', 'export const a = 1;\n'), test1], covers: [{ criterion: 1, test: 'sends one' }], packages: [{ name: 'zod', why: 'Input' }] };
+const change = (over: Partial<CodeChange>): CodeChange => ({ summary: 'Fixed.', notes: [], covers: [], packages: [], files: [], ...over });
+
+describe('another round of a story', () => {
+  it('keeps what was not sent, with its tests and packages, and lets a file go', () => {
+    const { value, kept } = onTop(change({ files: [file('src/a.ts', 'export const a = 2;\n', 'change')] }), last, []);
+    // To the repository the file is still a new one, whatever the agent calls it.
+    expect(value.files).toEqual([test1, file('src/a.ts', 'export const a = 2;\n')]);
+    expect(value).toMatchObject({ covers: last.covers, packages: last.packages });
+    expect(codeProblems(value, story('S1'), { paths: new Set(), read: last.files }, kept)).toEqual([]);
+    expect(onTop(change({ files: [file('src/b.ts', 'x')] }), last, ['src/a.ts']).value.files.map((f) => f.path)).toEqual(['src/a.test.ts', 'src/b.ts']);
+    // A file that was in the project before is never dropped.
+    const theirs = { ...last, files: [file('src/list.ts', 'theirs', 'change'), test1] };
+    expect(onTop(change({}), theirs, ['src/list.ts']).kept).toEqual(theirs.files);
+  });
+
+  it('says there is nothing when only old files are left, and notices a test that went', () => {
+    const same = onTop(change({}), last, []);
+    expect(codeProblems(same.value, story('S1'), null, same.kept).join()).toMatch(/no files/);
+    const gone = onTop(change({ files: [file('src/a.ts', 'export const a = 2;\n')] }), last, ['src/a.test.ts']);
+    expect(codeProblems(gone.value, story('S1'), null, gone.kept).join()).toMatch(/no unit test file.*criterion 1 has no unit test/);
+  });
+
+  it('of a file two stories wrote, the one written last stands', () => {
+    const rows = [row(1, 'S1', [file('src/list.ts', 'one')]), row(2, 'S2', [file('src/list.ts', 'two', 'change')]), row(3, 'S1', [file('src/list.ts', 'three')], { version: 2 })];
+    expect(builtFiles(rows, [story('S1'), story('S2')])).toEqual([file('src/list.ts', 'three', 'new')]);
+    expect(builtFiles(rows.slice(0, 2), [story('S1'), story('S2')])).toEqual([file('src/list.ts', 'two', 'new')]);
+    expect(builtFiles([row(1, 'S1', [file('x', 'y')], { status: 'approved' }), row(2, 'S2', [file('z', 'y')], { status: 'stopped' })], [story('S1'), story('S2')])).toEqual([]);
+  });
+
+  it('starts from the files as they stand now, also when a later story changed them', () => {
+    const rows = [row(1, 'S1', [file('src/list.ts', 'one')]), row(2, 'S2', [file('src/list.ts', 'two', 'change')])];
+    const built = builtFiles(rows, [story('S1'), story('S2')]);
+    expect(lastVersion(rows, { story_ref: 'S1', feedback: 'The order is wrong' }, built)?.files).toEqual([file('src/list.ts', 'two')]);
+    // Written from the start: nothing to build on.
+    expect(lastVersion(rows, { story_ref: 'S1', feedback: '' }, built)).toBeNull();
+  });
+
+  it('takes one changed file, wherever the agent put the JSON, and shows what the feedback names first', async () => {
+    const prompts: string[] = [];
+    const chat = { chat: async (_: string, p: string) => { prompts.push(p); return '=== FILE change src/a.ts ===\nexport const a = 22;\n=== END FILE ===\n{"summary": "Fixed."}'; } } as unknown as OpenWebUIClient;
+    const input = { story: story('S1'), architecture: null, summary: 's', rules: [], feedback: 'src/a.ts: it sends two', last, repo: null, shared: { caseFile: 'REQ-1', memory: null, context: null, past: null, projects: '' } } as unknown as CodeInputs;
+    const { value, tries } = await writeCode(chat, input);
+    expect(tries).toBe(1);
+    expect(value.files.map((f) => [f.action, f.path, f.content])).toEqual([['new', 'src/a.test.ts', test1.content], ['new', 'src/a.ts', 'export const a = 22;\n']]);
+    expect(prompts[0]).toMatch(/Send only the files you change or add/);
+    expect((prompts[0] ?? '').indexOf('--- src/a.ts ---')).toBeLessThan((prompts[0] ?? '').indexOf('--- src/a.test.ts ---'));
+  });
+});
+
+describe('files written for a request and not merged yet', () => {
+  const sources = (over: Partial<ToolSources>): ToolSources => ({ db: {}, request: { id: 'REQ-1' }, memory: undefined, projects: [], host: undefined, whole: true, written: [{ path: 'src/a.ts', content: 'export const now = 1;' }], ...over }) as unknown as ToolSources;
+
+  it('can be read without a repository, and stand on top of one', async () => {
+    const alone = runnersFor(sources({}));
+    expect(await alone.list_code_files?.({ contains: '' })).toBe('No repository is connected; this is what was written for this request: 1 file.\nsrc/a.ts');
+    expect(await alone.read_code_file?.({ path: 'src/a.ts' })).toContain('export const now = 1;');
+    const host = { repo: 'tle/x', tree: async () => ({ commit: 'abcdef1234567', paths: ['README.md', 'src/a.ts'], taken: [] }), read: async (p: string) => `old ${p}` } as unknown as ToolSources['host'];
+    const both = runnersFor(sources({ host }));
+    expect(await both.list_code_files?.({ contains: '' })).toBe('tle/x at abcdef1234, with what was written for this request on top: 2 files.\nREADME.md\nsrc/a.ts');
+    expect(await both.read_code_file?.({ path: 'src/a.ts' })).toContain('export const now = 1;');
+    expect(await both.read_code_file?.({ path: 'README.md' })).toContain('old README.md');
+  });
+});
+
+describe('rework on the floor', () => {
+  let k: Kit;
+  afterEach(() => k.app.close());
+
+  it('the Testing agent sends one story back, and one fixed file is enough', async () => {
+    k = await floorKit({}, fakeChat({ check: (p: string, n: number) => checkReply(p, n === 1 ? ['T2'] : []) }));
+    let r = await k.to('h4');
+    k.chat.set('code', () => `${JSON.stringify({ summary: 'A paid fee stays quiet.' })}\n=== FILE change src/s1/work.ts ===\nexport function work(): boolean {\n  return false;\n}\n=== END FILE ===`);
+    r = await k.gate('farah', r.id, 'Approve and merge');
+    expect(r).toMatchObject({ stepId: 'h4', reworkCount: 1 });
+    expect(k.chat.asked('code')).toHaveLength(3);
+    const { rows } = await k.db.query<{ body: string }>("SELECT body FROM delivery_documents WHERE request_id = $1 AND kind = 'code_diff' ORDER BY id DESC LIMIT 1", [r.id]);
+    for (const path of ['src/s1/work.ts', 'src/s1/work.test.ts', 'src/s2/work.ts', 'src/s2/work.test.ts']) expect(rows[0]?.body).toContain(path);
+    expect(rows[0]?.body).toContain('return false;');
+  });
+
+  it('a file the fix no longer needs leaves the branch too', async () => {
+    const host = fakeRepo();
+    k = await floorKit({ codeHost: host });
+    let r = await k.to('h4');
+    const onBranch = (): string[] => [...(host.branches.get(r.branch ?? '')?.keys() ?? [])].filter((p) => p.startsWith('src/s1/')).sort();
+    expect(onBranch()).toEqual(['src/s1/work.test.ts', 'src/s1/work.ts']);
+    k.chat.set('code', (p: string) => {
+      const ref = /^(S\d): /m.exec(p)?.[1]?.toLowerCase() ?? '';
+      return `${JSON.stringify({ summary: 'One file is enough.', drop: [`src/${ref}/work.ts`] })}\n=== FILE new src/${ref}/better.ts ===\nexport const work = (): boolean => true;\n=== END FILE ===`;
+    });
+    r = await k.gate('farah', r.id, 'Request changes', 'Use one plain function');
+    expect(r).toMatchObject({ stepId: 'h4', reworkCount: 1 });
+    expect(onBranch()).toEqual(['src/s1/better.ts', 'src/s1/work.test.ts']);
+  });
+
+  it('taking H3 back in a round of rework asks again only for what was sent back, with what is wrong', async () => {
+    k = await floorKit({}, fakeChat({ check: (p: string, n: number) => checkReply(p, n === 1 ? ['T2'] : []) }));
+    let r = await k.to('h4');
+    k.chat.set('code', () => 'nothing I can use');
+    r = await k.gate('farah', r.id, 'Approve and merge');
+    expect(r).toMatchObject({ stepId: 'build', stepState: 'hold' });
+    r = await k.ok('farah', r.id, 'hold', { on: true });
+    r = await k.ok('farah', r.id, 'hold', { on: false });
+    expect(r).toMatchObject({ stepId: 'build', stepState: 'hold' });
+    r = await k.ok('kabir', r.id, 'back', { stage: 'h3' });
+    expect(r.stepId).toBe('h3');
+    k.chat.set('code', (p: string) => codeReply(p, 'return 1 > 0;'));
+    r = await k.ok('kabir', r.id, 'build');
+    expect(k.chat.asked('readback').at(-1)).toContain('A paid fee still gets a message.');
+    const before = k.chat.asked('code').length;
+    r = await k.ok('kabir', r.id, 'confirm');
+    expect(r.stepId).toBe('h4');
+    expect(k.chat.asked('code').slice(before)).toHaveLength(1);
+    expect(k.chat.asked('code').at(-1)).toContain('A paid fee still gets a message.');
+  });
+});

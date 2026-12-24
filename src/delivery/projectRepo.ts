@@ -46,7 +46,7 @@ export async function madeProjects(db: Queryable, limit = 30): Promise<ProjectRo
 /** The projects a request can be about: the made ones, and those a request that still goes on has just started. */
 export async function knownProjects(db: Queryable, limit = 40): Promise<ProjectRow[]> {
   const { rows } = await db.query<ProjectRow>(
-    `SELECT ${COLS} FROM delivery_projects p WHERE repo IS NOT NULL OR EXISTS (SELECT 1 FROM delivery_requests r WHERE r.project_id = p.id AND r.stage <> 'cancelled') ORDER BY p.created_at DESC, p.id DESC LIMIT $1`,
+    `SELECT ${COLS} FROM delivery_projects p WHERE repo IS NOT NULL OR EXISTS (SELECT 1 FROM delivery_requests r WHERE r.project_id = p.id AND r.stage <> 'not_taken') ORDER BY p.created_at DESC, p.id DESC LIMIT $1`,
     [limit],
   );
   return rows;

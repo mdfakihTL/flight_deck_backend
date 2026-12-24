@@ -46,7 +46,7 @@ const parsed = (args: string): unknown => {
 
 /** Only the tools this agent has and that have something behind them today. */
 export function createToolbox(agent: AgentId, runners: Runners): Toolbox {
-  const names = AGENT_TOOLS[agent].filter((n) => runners[n] !== undefined);
+  const names = (AGENT_TOOLS[agent] ?? []).filter((n) => runners[n] !== undefined);
   const used: ToolUse[] = [];
   const answers = new Map<string, string>();
   let text = 0;

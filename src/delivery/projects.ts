@@ -1,7 +1,6 @@
 import type { Queryable } from '../db/db.js';
 import { HOME_NAME, HOMES, type HomeId } from './codeHost.js';
 import type { NewQuestion, RequestRow } from './deliveryRepo.js';
-import type { Analysis } from './poa.js';
 import { findProject, knownProjects, listNotes, type ProjectNote, type ProjectRow } from './projectRepo.js';
 
 /**
@@ -15,8 +14,6 @@ export const CODE_HOME = 'code_home';
 /** Which homes this server can reach. */
 export type Reachable = Readonly<Record<HomeId, boolean>>;
 
-export const isNewProject = (a: Pick<Analysis, 'kind' | 'fence'>): boolean => a.kind === 'new_app' || a.fence.new_project || a.fence.new_repository;
-
 const NAME = /^[a-z][a-z0-9-]{1,59}$/;
 export const isProjectName = (s: string): boolean => NAME.test(s) && !s.endsWith('-');
 
@@ -24,25 +21,24 @@ export const isProjectName = (s: string): boolean => NAME.test(s) && !s.endsWith
 const asName = (s: string): string => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+/, '').slice(0, 60).replace(/-+$/, '');
 /** The first of these that makes a name every home accepts. */
 export const toProjectName = (...candidates: readonly string[]): string => candidates.map((c) => asName(c).slice(0, 40).replace(/-+$/, '')).find(isProjectName) ?? 'new-project';
-export const newProjectName = (a: Pick<Analysis, 'new_project_name'>, title: string): string => toProjectName(a.new_project_name, title);
 
 const PLAIN: Readonly<Record<HomeId, string>> = {
   github: 'A private repository on GitHub. Work starts from the branch main.',
   aws: 'A private repository in TLE’s own AWS account, in India. Work starts from the branch dev, then uat and master.',
 };
 
+/** Asked by the AWS DevOps agent, before it prepares the first branch of a new project. */
 export function homeQuestion(name: string, reachable: Reachable): NewQuestion {
   return {
-    decision: CODE_HOME,
+    decision: CODE_HOME, from: 'devops', toRole: 'tech_lead', options: HOMES.map((h) => HOME_NAME[h]),
     question: `This is a new project, “${name}”. Where should its code live?`,
-    why: 'FlightDeck makes a private repository there when a developer starts the build. The agents then read the code from it and push new code to it, each time on a branch that people review.',
-    options: HOMES.map((h) => ({ label: HOME_NAME[h], description: `${PLAIN[h]}${reachable[h] ? '' : ' Not connected to FlightDeck yet: your choice is kept until it is.'}`, recommended: false })),
+    why: `I make a private repository there now, and every agent works from it. ${HOMES.map((h) => `${HOME_NAME[h]}: ${PLAIN[h]}${reachable[h] ? '' : ' Not connected to FlightDeck yet: your choice is kept, and the code stays in FlightDeck until it is.'}`).join(' ')}`,
   };
 }
 export const homePicked = (label: string | undefined): HomeId | null => HOMES.find((h) => HOME_NAME[h] === label) ?? null;
 
-/** The project this work is about, when POA named one FlightDeck made. */
-export function projectNamed(a: Pick<Analysis, 'projects'>, known: readonly ProjectRow[]): ProjectRow | null {
+/** The project this work is about, when the research named one FlightDeck made. */
+export function projectNamed(a: { projects: readonly { name: string }[] }, known: readonly ProjectRow[]): ProjectRow | null {
   const names = a.projects.map((p) => asName(p.name)).filter(isProjectName);
   return known.find((k) => names.includes(k.name)) ?? null;
 }
@@ -53,7 +49,7 @@ export const whereWords = (p: ProjectRow): string =>
   p.repo ? `${HOME_NAME[p.home]}, private repository ${p.repo}, work starts from the branch ${p.base_branch ?? 'main'}` : `${HOME_NAME[p.home]}; its repository “${p.name}” is not made yet`;
 
 /** The project's name and home, for people who may not see where in it the code is. */
-export const homeWords = (p: Pick<ProjectRow, 'name' | 'home' | 'repo'>): string => `in the project “${p.name}”, on ${HOME_NAME[p.home]}${p.repo ? '' : ' (its private repository is made when the build starts)'}`;
+export const homeWords = (p: Pick<ProjectRow, 'name' | 'home' | 'repo'>): string => `in the project “${p.name}”, on ${HOME_NAME[p.home]}${p.repo ? '' : ' (its private repository is made when the branch is prepared)'}`;
 
 /**
  * What every agent is told, before every job. `whole`: the agent's words go to people who may see all of it. Without

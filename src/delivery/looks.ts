@@ -1,7 +1,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import type { Analysis } from './poa.js';
+import type { Analysis } from './specs.js';
 import { classesIn, FD_CLASSES, type LookStyle } from './lookPage.js';
 
 /**
@@ -30,7 +30,7 @@ type Screen = Look['screens'][number];
 export interface ChosenLook {
   look: Look;
   screens: readonly Screen[];
-  /** The paths POA said this request changes. Empty: a new screen, and `screens` is only an example of the app's look. */
+  /** The paths the BRD says this request changes. Empty: a new screen, and `screens` is only an example of the app's look. */
   changed: readonly string[];
 }
 
@@ -55,7 +55,7 @@ export async function loadLooks(dir: string, warn: (message: string) => void): P
 }
 
 const keyOf = (l: Look, s: Screen): string => `${l.app} ${s.path}`;
-/** Every screen FlightDeck knows, one a line, for POA to pick from. */
+/** Every screen FlightDeck knows, one a line, for the Specs & Architect agent to pick from. */
 export const screenList = (looks: readonly Look[]): string => looks.flatMap((l) => l.screens.map((s) => `${keyOf(l, s)}: ${s.name}`)).join('\n');
 export const screenKeys = (list: string): Set<string> => new Set(list.split('\n').map((line) => line.split(': ')[0] ?? '').filter(Boolean));
 

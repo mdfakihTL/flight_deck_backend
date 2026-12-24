@@ -1,16 +1,23 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createCodeCommitHome } from '../src/delivery/codeCommitHome.js';
+import type { CodeHost } from '../src/delivery/codeHost.js';
 import type { CodeFile } from '../src/delivery/coder.js';
 import { copiedFrom } from '../src/delivery/copiedCode.js';
 import { createGitHubHome, createGitHubHost } from '../src/delivery/githubHome.js';
-import { homePicked, homeQuestion, isProjectName, newProjectName, projectLines, projectNamed, toProjectName } from '../src/delivery/projects.js';
+import { homePicked, homeQuestion, isProjectName, projectLines, projectNamed, toProjectName } from '../src/delivery/projects.js';
 import type { ProjectRow } from '../src/delivery/projectRepo.js';
 import { isForPeople, isPackageList, isPrivate, packageListProblem, staysClosed } from '../src/delivery/repoRules.js';
 import { fakeCodeCommit, type FakeCodeCommit } from './fakeCodeCommit.js';
 
 const NEW = { name: 'visitor-log', about: 'Who came to the office', mark: 'FlightDeck REQ-1001' };
 const file = (path: string, content: string, action: CodeFile['action'] = 'new'): CodeFile => ({ action, path, content });
-const change = (commit: string, files: CodeFile[]) => ({ branch: 'feature/REQ-1001-S1', commit, title: 'S1: Sign in a visitor (REQ-1001)', body: 'b', message: 'feat(REQ-1001): S1 Sign in a visitor', files });
+const change = (from: string, files: CodeFile[]) => ({ branch: 'feature/REQ-1001-S1', from, message: 'feat(REQ-1001): S1 Sign in a visitor', files });
+const PULL = { branch: 'feature/REQ-1001-S1', title: 'S1: Sign in a visitor (REQ-1001)', body: 'b', draft: true };
+/** A commit, then its pull request. */
+const propose = async (host: CodeHost, c: ReturnType<typeof change>, pull = PULL): Promise<string> => {
+  await host.commit(c);
+  return host.openPull(pull);
+};
 
 describe('in-house AWS as a home for code', () => {
   let cc: FakeCodeCommit;
@@ -47,30 +54,46 @@ describe('in-house AWS as a home for code', () => {
     await home().make(NEW);
     const host = home().open('visitor-log', 'dev');
     const { commit } = await host.tree();
-    const url = await host.propose(change(commit, [file('src/a.ts', 'one')]));
+    const url = await propose(host, change(commit, [file('src/a.ts', 'one')]));
     expect(url).toBe('https://ap-south-1.console.aws.amazon.com/codesuite/codecommit/repositories/visitor-log/pull-requests/1/details?region=ap-south-1');
     expect(cc.pulls.get('1')).toMatchObject({ target: 'dev', title: 'Draft: S1: Sign in a visitor (REQ-1001)' });
     expect(cc.textAt('visitor-log', 'feature/REQ-1001-S1', 'src/a.ts')).toBe('one');
     expect(cc.textAt('visitor-log', 'dev', 'src/a.ts')).toBeUndefined();
     // A next version, and the very same one again, go to the same pull request.
-    for (const text of ['two', 'two']) expect(await host.propose(change(commit, [file('src/a.ts', text)]))).toBe(url);
+    for (const text of ['two', 'two']) expect(await propose(host, change(commit, [file('src/a.ts', text)]))).toBe(url);
     expect(cc.pulls.size).toBe(1);
-    await expect(host.propose({ ...change(commit, []), branch: 'dev' })).rejects.toThrow(/never writes to the base branch/);
-    await expect(host.propose(change(commit, [file('README.md', 'mine')]))).rejects.toThrow(/README\.md is in the repository already/);
-    cc.commit('visitor-log', 'feature/REQ-1001-S1', 'fix the total', { 'src/a.ts': 'by a person' });
-    await expect(host.propose(change(commit, [file('src/a.ts', 'three')]))).rejects.toThrow(/People have worked on the branch/);
+    await expect(host.commit({ ...change(commit, [file('src/a.ts', 'x')]), branch: 'dev' })).rejects.toThrow(/never writes to the base branch/);
+    await expect(propose(host, change(commit, [file('README.md', 'mine')]))).rejects.toThrow(/README\.md is in the repository already/);
+    cc.commit('visitor-log', 'feature/REQ-1001-S1', 'fix(REQ-1001): the total', { 'src/a.ts': 'by a person' });
+    await expect(propose(host, change(commit, [file('src/a.ts', 'three')]))).rejects.toThrow(/People have worked on the branch/);
   });
 
-  it('keeps to what AWS takes for a pull request, with the whole text in the commit', async () => {
+  it('keeps to what AWS takes for a pull request', async () => {
     await home().make(NEW);
     const host = home().open('visitor-log', 'dev');
     const { commit } = await host.tree();
     const body = 'what it does. '.repeat(200);
-    await host.propose({ ...change(commit, [file('src/a.ts', 'one')]), title: 'S1: '.padEnd(180, 'x'), body });
+    await propose(host, change(commit, [file('src/a.ts', 'one')]), { ...PULL, title: 'S1: '.padEnd(180, 'x'), body });
     expect(cc.pulls.get('1')?.title).toHaveLength(100);
-    expect(cc.pulls.get('1')?.description).toMatch(/The rest is in the message of the commit\.\]$/);
-    const repo = cc.repos.get('visitor-log');
-    expect(repo?.commits.get(repo.branches.get('feature/REQ-1001-S1') ?? '')?.message).toBe(`feat(REQ-1001): S1 Sign in a visitor\n\n${body}`);
+    expect(cc.pulls.get('1')?.description).toMatch(/The rest is in FlightDeck\.\]$/);
+  });
+
+  it('takes the spec pack away, reads what was pushed by hand, and merges into dev', async () => {
+    await home().make(NEW);
+    const host = home().open('visitor-log', 'dev');
+    const { commit } = await host.tree();
+    await host.commit({ ...change(commit, [file('.pipeline/prd.md', 'x')]), message: 'chore(REQ-1001): spec pack' });
+    cc.commit('visitor-log', 'feature/REQ-1001-S1', 'mine', { 'src/a.ts': 'by hand' });
+    const seen = await host.changes('feature/REQ-1001-S1');
+    expect(seen).toMatchObject({ files: [{ action: 'new', path: 'src/a.ts', content: 'by hand' }], unread: [] });
+    await expect(host.commit({ ...change(commit, []), onto: 'older', remove: ['.pipeline/prd.md'] })).rejects.toThrow(/while it was being read/);
+    const head = await host.commit({ ...change(commit, []), onto: seen?.head ?? '', remove: ['.pipeline/prd.md', '.pipeline/none.md'] });
+    expect(cc.textAt('visitor-log', 'feature/REQ-1001-S1', '.pipeline/prd.md')).toBeUndefined();
+    await host.openPull({ ...PULL, draft: false });
+    await expect(host.merge('feature/REQ-1001-S1', seen?.head ?? '', 'REQ-1001')).rejects.toMatchObject({ status: 409 });
+    await host.merge('feature/REQ-1001-S1', head, 'REQ-1001');
+    expect(cc.textAt('visitor-log', 'dev', 'src/a.ts')).toBe('by hand');
+    
   });
 
   it('goes on after a push that broke halfway, also when dev has moved since', async () => {
@@ -78,12 +101,12 @@ describe('in-house AWS as a home for code', () => {
     const host = home().open('visitor-log', 'dev');
     const { commit } = await host.tree();
     cc.break('ThrottlingException', 'CreateCommitCommand');
-    await expect(host.propose(change(commit, [file('src/a.ts', 'one')]))).rejects.toThrow(/Throttling/);
+    await expect(propose(host, change(commit, [file('src/a.ts', 'one')]))).rejects.toThrow(/Throttling/);
     cc.break(null);
     cc.commit('visitor-log', 'dev', 'somebody else', { 'src/b.ts': 'b' });
     const later = (await host.tree()).commit;
     expect(later).not.toBe(commit);
-    expect(await host.propose(change(later, [file('src/a.ts', 'one')]))).toMatch(/pull-requests\/1\//);
+    expect(await propose(host, change(later, [file('src/a.ts', 'one')]))).toMatch(/pull-requests\/1\//);
     expect(cc.textAt('visitor-log', 'feature/REQ-1001-S1', 'src/a.ts')).toBe('one');
   });
 
@@ -163,7 +186,7 @@ describe('a proposal on GitHub', () => {
       const a = (base as Record<string, unknown>)[key];
       return a === undefined ? new Response('{}', { status: 404 }) : Response.json(a);
     });
-    for (const drafts of [true, false]) expect(await hostWith(drafts).propose(change('c1', [file('src/b.ts', 'b')]))).toBe('https://github.com/tle/x/pull/1');
+    for (const drafts of [true, false]) expect(await propose(hostWith(drafts), change('c1', [file('src/b.ts', 'b')]))).toBe('https://github.com/tle/x/pull/1');
     expect(pulls.map((p) => [p.draft, String(p.title).slice(0, 9)])).toEqual([[true, 'S1: Sign '], [true, 'S1: Sign '], [false, 'Draft: S1']]);
     // A link could lead to a file that stays closed: its name is taken, and that is all.
     expect(await hostWith(true).tree()).toEqual({ commit: 'c1', taken: ['src/a.ts', 'notes.txt'], paths: ['src/a.ts'] });
@@ -175,23 +198,24 @@ describe('a new project’s name and home', () => {
     expect(toProjectName('Visitor Log (Pune)')).toBe('visitor-log-pune');
     expect(toProjectName('', '2026 fées')).toBe('fe-es');
     expect(toProjectName('', '☃')).toBe('new-project');
-    expect(newProjectName({ new_project_name: '' }, 'An app for the front desk')).toBe('an-app-for-the-front-desk');
+    expect(toProjectName('', 'An app for the front desk')).toBe('an-app-for-the-front-desk');
     for (const bad of ['Visitor', '1a', 'a', 'a b', 'a-', '../x']) expect(isProjectName(bad)).toBe(false);
   });
 
   it('is asked with both homes, and says which one is not connected', () => {
     const q = homeQuestion('visitor-log', { github: true, aws: false });
-    expect(q.options?.map((o) => o.label)).toEqual(['GitHub', 'In-house AWS (CodeCommit)']);
-    expect(q.options?.map((o) => /Not connected/.test(o.description))).toEqual([false, true]);
-    expect([homePicked('GitHub'), homePicked('In-house AWS (CodeCommit)'), homePicked('Elsewhere'), homePicked(undefined)]).toEqual(['github', 'aws', null, null]);
+    expect(q).toMatchObject({ toRole: 'tech_lead', from: 'devops', options: ['GitHub', 'In-house AWS (CodeCommit)'] });
+    expect(q.why).toMatch(/In-house AWS \(CodeCommit\):[^.]*\.[^.]*\. Not connected to FlightDeck yet/);
+    expect(homePicked('GitHub')).toBe('github');
+    expect(homePicked('Somewhere else')).toBeNull();
   });
 
   const row = (over: Partial<ProjectRow>): ProjectRow => ({ id: '1', name: 'visitor-log', about: 'Who came', home: 'aws', repo: 'visitor-log', url: 'u', base_branch: 'dev', tag: 'abc', first_request: 'REQ-1001', chosen_by: 'Asha', made_by: 'Farah', made_at: new Date('2026-12-23'), in_graph: false, graph_seen_at: null, created_at: new Date('2026-12-23'), ...over });
   it('is known again by name', () => {
-    expect(projectNamed({ projects: [{ name: 'Visitor log', why: '' }] }, [row({})])?.id).toBe('1');
-    expect(projectNamed({ projects: [{ name: 'alumni', why: '' }] }, [row({})])).toBeNull();
+    expect(projectNamed({ projects: [{ name: 'Visitor log' }] }, [row({})])?.id).toBe('1');
+    expect(projectNamed({ projects: [{ name: 'alumni' }] }, [row({})])).toBeNull();
     // A name that says nothing names nothing.
-    expect(projectNamed({ projects: [{ name: '☃', why: '' }] }, [row({ name: 'new-project' })])).toBeNull();
+    expect(projectNamed({ projects: [{ name: '☃' }] }, [row({ name: 'new-project' })])).toBeNull();
   });
   it('tells every agent where the code is, and a requester’s agent only what the requester may know', () => {
     const own = row({});

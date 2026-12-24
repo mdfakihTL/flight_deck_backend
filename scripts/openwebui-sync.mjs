@@ -1,7 +1,8 @@
-// Creates or updates FlightDeck's own agents in Open WebUI: the Radar's (src/radar/radarAgents.json) and the
-// delivery pipeline's (src/delivery/deliveryAgents.json). Then asks each one a short question to prove it answers.
+// Creates or updates FlightDeck's own agents in Open WebUI: the Radar's (src/radar/radarAgents.json), the pipeline's
+// agents and subagents (src/delivery/deliveryAgents.json) and the ones that join in a later phase
+// (src/delivery/plannedAgents.json). Then asks each one a short question to prove it answers.
 //   npm run agents:sync                      create or update, then check
-//   npm run agents:sync -- --only delivery   one group (radar or delivery)
+//   npm run agents:sync -- --only delivery   one group (radar, delivery or planned)
 //   npm run agents:check                     check only
 // Reads OPENWEBUI_BASE_URL and OPENWEBUI_API_KEY from .env (or the environment). Never prints the key.
 import { readFileSync, existsSync } from 'node:fs';
@@ -10,9 +11,11 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TIMEOUT_MS = 60_000;
+const AT_ONCE = 5;
 const GROUPS = {
   radar: { file: 'src/radar/radarAgents.json', test: 'TEST. Job: say in one sentence what you do for the Opportunity Radar.' },
   delivery: { file: 'src/delivery/deliveryAgents.json', test: 'TEST. Say in one plain sentence what you do in FlightDeck. No JSON.' },
+  planned: { file: 'src/delivery/plannedAgents.json', test: 'TEST. Say in one plain sentence what you will do in FlightDeck. No JSON.' },
 };
 
 function loadEnv() {
@@ -111,17 +114,20 @@ async function check(env, agent, question) {
   console.log(`  answers  ${agent.id}: ${reply.replace(/\s+/g, ' ').trim().slice(0, 160)}`);
 }
 
+/** The planned agents share the pipeline's house rules. */
+const withRules = (spec) => (spec.rulesFrom ? { ...spec, rules: JSON.parse(readFileSync(join(root, GROUPS.delivery.file), 'utf8')).rules } : spec);
+
 function groupsAsked() {
   const at = process.argv.indexOf('--only');
   if (at < 0) return Object.values(GROUPS);
   const name = process.argv[at + 1];
-  if (!Object.hasOwn(GROUPS, name ?? '')) throw new Error('--only takes radar or delivery.');
+  if (!Object.hasOwn(GROUPS, name ?? '')) throw new Error('--only takes radar, delivery or planned.');
   return [GROUPS[name]];
 }
 
 async function main() {
   const env = loadEnv();
-  const groups = groupsAsked().map((g) => ({ ...g, spec: JSON.parse(readFileSync(join(root, g.file), 'utf8')) }));
+  const groups = groupsAsked().map((g) => ({ ...g, spec: withRules(JSON.parse(readFileSync(join(root, g.file), 'utf8'))) }));
   const onlyCheck = process.argv.includes('--check');
   console.log(`Open WebUI: ${new URL(env.base).host}`);
   if (!onlyCheck) {
@@ -131,7 +137,9 @@ async function main() {
     await call(env, 'GET', '/api/models?refresh=true');
   }
   console.log('Checking each agent answers:');
-  await Promise.all(groups.flatMap(({ spec, test }) => spec.agents.map((agent) => check(env, agent, test))));
+  const all = groups.flatMap(({ spec, test }) => spec.agents.map((agent) => ({ agent, test })));
+  // A few at a time: Open WebUI refuses a crowd.
+  for (let i = 0; i < all.length; i += AT_ONCE) await Promise.all(all.slice(i, i + AT_ONCE).map(({ agent, test }) => check(env, agent, test)));
   console.log('All agents are ready.');
 }
 

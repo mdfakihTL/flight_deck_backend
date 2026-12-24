@@ -1,25 +1,45 @@
 import type { CodeFile } from './coder.js';
 import { Refused } from './deliveryRules.js';
-import { isPrivate, staysClosed } from './repoRules.js';
+import { holdsKey, isPrivate, staysClosed } from './repoRules.js';
 
 /**
  * Where code lives, and what FlightDeck does there. GitHub (githubHome.ts) and TLE's in-house AWS CodeCommit
- * (codeCommitHome.ts) are two homes with the same moves: make a private repository, read it, and propose a change
- * on a branch of its own. Neither ever merges, writes to a base branch once people work there, or forces a push.
+ * (codeCommitHome.ts) are two homes with the same moves: make a private repository, read it, work on a branch of its
+ * own, and open a pull request. Neither ever forces a push or writes to a base branch. A merge happens only when a
+ * reviewer approved it in FlightDeck, and only in a repository FlightDeck made.
  */
 
 export const HOMES = ['github', 'aws'] as const;
 export type HomeId = (typeof HOMES)[number];
 export const HOME_NAME: Readonly<Record<HomeId, string>> = { github: 'GitHub', aws: 'In-house AWS (CodeCommit)' };
 
-export interface Proposal {
+export interface BranchCommit {
   branch: string;
-  /** The commit the code was written against. */
-  commit: string;
+  /** The commit of the base branch the work started from; the branch is made there if it is new. */
+  from: string;
+  /** One line, like "feat(REQ-1001): …". */
+  message: string;
+  /** The head of the branch as it was read. If it moved since, nothing is written. */
+  onto?: string;
+  files: readonly CodeFile[];
+  /** Paths that go, eg the spec pack before the pull request. */
+  remove?: readonly string[];
+}
+export interface PullText {
+  branch: string;
   title: string;
   body: string;
-  message: string;
-  files: readonly CodeFile[];
+  /** For a repository of the team's: it stays a draft until people take it from there. */
+  draft: boolean;
+}
+
+/** What is on a branch and not in the base branch. */
+export interface OnBranch {
+  head: string;
+  /** Whole files, as text. */
+  files: CodeFile[];
+  /** Changed too, and not shown: a key or password in it, not text, too big, or one too many. */
+  unread: { path: string; secret: boolean }[];
 }
 
 /** One repository. */
@@ -29,11 +49,17 @@ export interface CodeHost {
   /** The base branch now: its commit, the files the agent may read, and every path that is taken. */
   tree: () => Promise<{ commit: string; paths: string[]; taken: string[] }>;
   read: (path: string, commit: string) => Promise<string | null>;
+  /** Puts a commit on the branch and gives its new head. Refuses to write over a file it takes for new, and over what people did there. */
+  commit: (c: BranchCommit) => Promise<string>;
+  /** Null when there is no such branch. */
+  changes: (branch: string) => Promise<OnBranch | null>;
+  /** Opens the pull request, or gives the one that is open. */
+  openPull: (p: PullText) => Promise<string>;
   /**
-   * Puts the files on the branch and opens a pull request, or adds a commit to the one that is open. Refuses to
-   * write over a file it takes for new, and over what people did on the branch.
+   * Merges the branch's open pull request, if the branch is still at the head that was reviewed. Merged already is fine.
+   * An error with status 409 says the branch moved; 405 that the repository would not take it.
    */
-  propose: (p: Proposal) => Promise<string>;
+  merge: (branch: string, head: string, message: string) => Promise<void>;
 }
 
 export interface NewRepository {
@@ -70,10 +96,36 @@ export function asText(path: string, bytes: Uint8Array): string | null {
   return bytes.includes(0) || staysClosed(path, text) ? null : text;
 }
 
-/** The last commit on the branch is FlightDeck's own: the same start of the message, eg "feat(REQ-1001): S1". */
-export function assertOurs(last: string, p: Pick<Proposal, 'branch' | 'message'>): void {
-  const mark = p.message.split(' ').slice(0, 2).join(' ');
-  if (!last.startsWith(mark)) throw new Refused('stale', `People have worked on the branch ${p.branch} since. FlightDeck does not write over that: take the files from here and put them in by hand.`);
+/** The same file, or why nobody is shown it. */
+export const lookInto = (path: string, bytes: Uint8Array | null): { text: string } | { secret: boolean } => {
+  if (isPrivate(path)) return { secret: true };
+  if (bytes === null || bytes.length > MAX_FILE_BYTES || SKIP.test(path) || bytes.includes(0)) return { secret: bytes !== null && holdsKey(Buffer.from(bytes).toString('utf8')) };
+  const text = asText(path, bytes);
+  return text === null ? { secret: true } : { text };
+};
+/** What a branch changed, sorted into what can be shown and what cannot. */
+export function sortChanges(head: string, all: readonly { path: string; added: boolean; bytes: Uint8Array | null }[]): OnBranch {
+  const seen = all.map((f, n) => ({ ...f, look: n < MAX_CHANGED_FILES ? lookInto(f.path, f.bytes) : { secret: isPrivate(f.path) } }));
+  return {
+    head,
+    files: seen.flatMap((f) => ('text' in f.look ? [{ action: f.added ? ('new' as const) : ('change' as const), path: f.path, content: f.look.text }] : [])),
+    unread: seen.flatMap((f) => ('text' in f.look ? [] : [{ path: f.path, secret: f.look.secret }])),
+  };
+}
+
+/** Where the spec pack lies on a story branch, until the pull request opens. */
+export const PACK_FOLDER = '.pipeline/';
+export const MAX_CHANGED_FILES = 40;
+
+/** At the end of every commit of FlightDeck's. People's commits do not carry it, however they start. */
+const OWN = 'Made-by: FlightDeck';
+export const signed = (message: string): string => `${message}\n\n${OWN}`;
+
+/** The branch is where it was read, and its last commit is FlightDeck's own. Taking the spec pack away harms nobody's work. */
+export function assertOurs(head: string, last: string, c: BranchCommit): void {
+  if (c.onto !== undefined && head !== c.onto) throw new Refused('stale', `Somebody pushed to ${c.branch} while it was being read. It is read again.`);
+  if (c.files.length === 0 || last.trimEnd().endsWith(OWN)) return;
+  throw new Refused('stale', `People have worked on the branch ${c.branch} since. FlightDeck does not write over that: take the build choice back and choose “I’ll build it”.`);
 }
 
 /** A file written as new may have a name that is taken, eg when no repository was connected at the time. */

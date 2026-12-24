@@ -1,12 +1,13 @@
 import { findRequest, type RequestRow } from '../delivery/deliveryRepo.js';
-import { assertMay, may, type Actor, type AskedBy } from '../delivery/deliveryRules.js';
+import type { Actor, AskedBy } from '../delivery/deliveryRules.js';
 import { fileText, FileTextError, fileTypeOf, MAX_UPLOAD_BYTES } from '../radar/fileText.js';
 import { UpstreamError } from '../radar/upstream.js';
 import type { JiraAttachment, JiraIssue, JiraPerson } from './jiraClient.js';
 import { filesOf, markFile, type LinkRow } from './jiraRepo.js';
-import { act, actorOf, reply, type PullDeps } from './pullActor.js';
+import { act, actorOf, assertMayChange, mayChange, record, reply, type PullDeps } from './pullActor.js';
+import { FILE_NAMES } from './wants.js';
 
-/** The words and files on a Jira item: what POA reads of them, and what people changed. */
+/** The words and files on a Jira item: what the agents read of them, and what people changed. */
 
 const MAX_FILES_READ = 5;
 
@@ -35,15 +36,16 @@ async function wordsOf(d: PullDeps, files: readonly JiraAttachment[]): Promise<s
 
 /** The files put there by people who may say what is asked for. Anybody on the project can attach one. */
 export async function trusted(d: PullDeps, files: readonly JiraAttachment[], r: AskedBy): Promise<JiraAttachment[]> {
-  const ok = await Promise.all(files.map(async (a) => may(await actorOf(d.db, a.author), 'change_request', r)));
+  const ok = await Promise.all(files.map(async (a) => mayChange(await actorOf(d.db, a.author), r)));
   return files.filter((_a, i) => ok[i]);
 }
 
-/** The item's text (its name, when it has none) and the text of the files on it: what POA reads. */
+/** The item's text (its name, when it has none) and the text of the files on it: what Intake reads. */
 export const sourceOf = async (d: PullDeps, title: string, description: string, files: readonly JiraAttachment[]): Promise<string> => [description || title, ...(await wordsOf(d, files))].join('\n\n');
 
 /** The names FlightDeck gives its own files. One is only its own if its account put it there. */
-const isOurName = (id: string, name: string): boolean => name.startsWith(`${id} `) && /^ (BRD|Architecture|Mockup) v\d+\.(docx|md|html)$/.test(name.slice(id.length));
+const OUR_FILE = new RegExp(`^ (?:${[...Object.values(FILE_NAMES), 'Architecture', 'Release plan'].join('|')}) v\\d+\\.(?:docx|md|html)$`);
+const isOurName = (id: string, name: string): boolean => name.startsWith(`${id} `) && OUR_FILE.test(name.slice(id.length));
 
 /** Files people added. An upload of FlightDeck's whose answer was lost is noted as its own, and not sent again. */
 async function newFiles(d: PullDeps, link: LinkRow, issue: JiraIssue): Promise<JiraAttachment[]> {
@@ -76,7 +78,7 @@ function editorsOf(issue: JiraIssue, since: string, field: 'summary' | 'descript
 /** Who to credit with an edit, and whether it counts: only when everyone who had a hand in it may change the request. */
 async function editBy(d: PullDeps, link: LinkRow, issue: JiraIssue, r: RequestRow, field: 'summary' | 'description'): Promise<{ who: Actor; counts: boolean }> {
   const people = await Promise.all(editorsOf(issue, link.jira_updated, field).map((p) => actorOf(d.db, p)));
-  const stranger = people.find((p) => !may(p, 'change_request', r));
+  const stranger = people.find((p) => !mayChange(p, r));
   return { who: stranger ?? (people[0] as Actor), counts: stranger === undefined };
 }
 
@@ -88,7 +90,7 @@ async function editBy(d: PullDeps, link: LinkRow, issue: JiraIssue, r: RequestRo
 async function askedAgain(d: PullDeps, link: LinkRow, issue: JiraIssue, r: RequestRow, c: TextChange): Promise<void> {
   const title = c.title ? await editBy(d, link, issue, r, 'summary') : null;
   const words = c.words ? await editBy(d, link, issue, r, 'description') : null;
-  for (const edit of [title, words]) if (edit && !edit.counts) await act(d, link, edit.who, async () => assertMay(edit.who, 'change_request', r));
+  for (const edit of [title, words]) if (edit && !edit.counts) await act(d, link, edit.who, async () => assertMayChange(edit.who, r));
 
   const files = await trusted(d, words?.counts ? issue.attachments.filter((a) => !isOurName(r.id, a.name)) : c.added, r);
   const who = words?.counts ? words.who : title?.counts ? title.who : files[0] ? await actorOf(d.db, files[0].author) : null;
@@ -100,23 +102,12 @@ async function askedAgain(d: PullDeps, link: LinkRow, issue: JiraIssue, r: Reque
   await act(d, link, who, () => d.engine.changeSource(r.id, who, { title: name, source }));
 }
 
-/** "S2: Show the list" in Jira is "Show the list" here. */
-const ownTitle = (ref: string, summary: string): string => (summary.startsWith(`${ref}:`) ? summary.slice(ref.length + 1).trim() : summary);
-
-async function editedStory(d: PullDeps, link: LinkRow, issue: JiraIssue, c: TextChange): Promise<void> {
-  const by = (field: 'summary' | 'description'): Promise<Actor> => actorOf(d.db, editorsOf(issue, link.jira_updated, field)[0] ?? null);
-  if (c.title) {
-    const who = await by('summary');
-    await act(d, link, who, () => d.engine.renameStory(link.request_id, who, link.ref, ownTitle(link.ref, issue.summary)));
-  }
-  if (c.words) await d.engine.record(link.request_id, await by('description'), 'story_changed', `Edited the text of ${link.ref} (${issue.key}) in Jira.`, { ref: link.ref, key: issue.key });
-}
-
 /** FlightDeck's own text was edited: it is on record, and the person hears how to change the request itself. */
 async function editedOurs(d: PullDeps, link: LinkRow, issue: JiraIssue, c: TextChange): Promise<void> {
   const who = await actorOf(d.db, editorsOf(issue, link.jira_updated, c.words ? 'description' : 'summary')[0] ?? null);
-  await d.engine.record(link.request_id, who, 'jira_edited', `Edited the text of ${issue.key} in Jira. Nothing in FlightDeck changed.`, { key: issue.key });
-  await reply(d, issue.key, link, link.role === 'root' ? `${who.name}, editing this text does not change the request. Write what should be different in a comment: the agents read it.` : `${who.name}, editing this text does not change the document. Comment /changes and say what should be different.`);
+  await record(d, link.request_id, who, 'jira_edited', `Edited the text of ${issue.key} in Jira. Nothing in FlightDeck changed.`, { key: issue.key });
+  const what = link.role === 'root' ? 'the request' : link.role === 'story' ? 'the story here' : 'the documents';
+  await reply(d, issue.key, link, `${who.name}, editing this text does not change ${what}. Write what should be different in a comment${link.role === 'gate' ? ', eg `/changes` and what is wrong' : ': the agents read it'}.`);
 }
 
 /** Carries over what people changed in an item's name, text and files since FlightDeck last read it. */
@@ -129,11 +120,10 @@ export async function edited(d: PullDeps, link: LinkRow, issue: JiraIssue): Prom
   if (!c.title && !c.words && c.added.length === 0) return;
   const r = await findRequest(d.db, link.request_id);
   if (r && link.role === 'root' && link.origin === 'jira') await askedAgain(d, link, issue, r, c);
-  else if (link.role === 'story') await editedStory(d, link, issue, c);
   else if (c.title || c.words) await editedOurs(d, link, issue, c);
 
   for (const a of c.added) {
     await markFile(d.db, link.id, { direction: 'in', name: a.name, jira_id: a.id });
-    await d.engine.record(link.request_id, await actorOf(d.db, a.author), 'file_added', `Attached ${a.name} to ${issue.key} in Jira.`, { key: issue.key, file: a.name });
+    await record(d, link.request_id, await actorOf(d.db, a.author), 'file_added', `Attached ${a.name} to ${issue.key} in Jira.`, { key: issue.key, file: a.name });
   }
 }

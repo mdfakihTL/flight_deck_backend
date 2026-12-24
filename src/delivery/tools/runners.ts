@@ -25,6 +25,8 @@ export interface ToolSources {
   whole: boolean;
   /** Told of every file an agent was given whole. */
   onRead?: (path: string, content: string) => void;
+  /** Written for this request and not in the repository yet. */
+  written?: readonly { path: string; content: string }[];
 }
 
 const MAX_EACH = 5_000;
@@ -63,23 +65,23 @@ function memoryTools(s: ToolSources): Runners {
 }
 
 function codeTools(s: ToolSources): Runners {
-  const { host } = s;
-  if (!host) return {};
-  let tree: ReturnType<CodeHost['tree']> | undefined;
+  const { host, written = [] } = s;
+  if (!host && written.length === 0) return {};
+  let tree: Promise<{ commit: string; paths: readonly string[] }> | undefined;
   // One look at the branch for the whole job, so every file comes from the same commit.
-  const now = (): ReturnType<CodeHost['tree']> => (tree ??= host.tree());
+  const now = (): Promise<{ commit: string; paths: readonly string[] }> => (tree ??= (host ? host.tree() : Promise.resolve({ commit: '', paths: [] })).then(({ commit, paths }) => ({ commit, paths: [...new Set([...paths, ...written.map((f) => f.path)])].sort() })));
   return {
     list_code_files: async (i) => {
       const { paths, commit } = await now();
       const part = (i.contains ?? '').toLowerCase();
       const found = paths.filter((p) => p.toLowerCase().includes(part));
-      return `${host.repo} at ${commit.slice(0, 10)}: ${found.length} file${found.length === 1 ? '' : 's'}.\n${found.slice(0, MAX_LISTED).join('\n')}${found.length > MAX_LISTED ? '\n[there are more: give part of a path]' : ''}`;
+      return `${host ? `${host.repo} at ${commit.slice(0, 10)}${written.length ? ', with what was written for this request on top' : ''}` : 'No repository is connected; this is what was written for this request'}: ${found.length} file${found.length === 1 ? '' : 's'}.\n${found.slice(0, MAX_LISTED).join('\n')}${found.length > MAX_LISTED ? '\n[there are more: give part of a path]' : ''}`;
     },
     read_code_file: async (i) => {
       const { paths, commit } = await now();
       const path = i.path ?? '';
       if (!paths.includes(path)) return `${path.slice(0, 200)} is not a file you can read. Copy a path from list_code_files.`;
-      const content = await host.read(path, commit);
+      const content = written.find((f) => f.path === path)?.content ?? (await host?.read(path, commit)) ?? null;
       if (content === null) return `${path} is too big, not text, or holds a key, so it stays closed.`;
       const block = dataBlock(path, content);
       if (block.length > MAX_ANSWER) return `${path} is long, so this is only its first part. You cannot replace a file you did not see whole: put new code in a file of its own, and name in "notes" what a person changes here.\n${block.slice(0, MAX_ANSWER - 400)}\n[cut]`;

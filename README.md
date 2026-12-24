@@ -14,14 +14,11 @@ It does three jobs:
    For Fit & Size and Proposal it first asks the team's **project memory** (an MCP code graph of
    `alumni` and `trainers_portal_android`) what TLE's platform already has, using the Radar's own
    key. These keys stay on the server and never reach the browser.
-3. **The delivery pipeline.** Any seat raises a request. FlightDeck's POA agent writes the BRD and a
-   mockup, its Architecture agent interviews the team and writes the architecture, POA splits the work
-   into stories, the Testing agent writes hidden tests, the AWS DevOps agent plans the release, and the Coding agent
-   writes a story's code when a developer asks. People approve at each gate. Every request also lives in **Jira**, and work done in
-   Jira counts here too.
-
-The rest of FlightDeck's demo floor (agents, budgets and so on) still runs in the browser on
-made-up data.
+3. **The floor.** The fifteen steps and seven gates FlightDeck's screens show, run by real agents: Intake,
+   Requirements, UX/UI, Specs & Architect, AWS DevOps, Coding, Testing and the Context Agent, with their subagents, all in
+   TLE's Open WebUI. People decide at every gate, in the app or in **Jira**. Requests, approvals, the crew's
+   numbers, AI budgets and the black box come from here. With the super admin's switch "Demo data" on, the same
+   screens run on made-up data in the browser instead.
 
 Stack: Node 22, TypeScript, Fastify 5, node-postgres, zod. Hosted on Render, with the data in Neon
 Postgres. The FlightDeck app itself is a static site on Vercel.
@@ -66,25 +63,18 @@ To make a signed-in call, send `Authorization: Bearer <token>` with the token fr
 | `GET /api/radar/context/preview?q=` | super admin | The business context an agent would get for a card about `q`. |
 | `POST /api/radar/signals` | super admin | Adds a public news item `{ watch (M1–M9), tone, headline, means, sourceName, sourceUrl (https), publishedOn, ideaId? }`. The link is stored and shown, never fetched by the server. |
 | `POST /api/radar/scan` | super admin | The Market Scout reads the 8 newest open signals and the open cards. Returns the saved `run`. |
-| `GET /api/delivery/requests` | every seat | The requests this person may see (their own, or all for seats that see every request), the newest activity across them, and whether the agents and Jira are connected. |
-| `GET /api/delivery/requests/:id` | asker, or sees all | One request with its lifecycle, questions, documents, stories, full activity, every agent run (with what it read from memory and context), its Jira items, and `can`: what this person may do now. |
-| `POST /api/delivery/requests` | can raise | `{ title, text, files?[{ name, text }], key? }`. POA starts at once. The same `key` raises one request. |
-| `POST /api/delivery/read-files` | can raise | A form upload, up to 5 files of 10 MB. Returns their text, with personal details removed, for the person to check before raising. |
-| `POST /api/delivery/requests/:id/answer` | asker, PO, tech lead · design: developer, tech lead, Head of Tech | `{ answers[{ questionId, selected[], other }], assumeRest }`. |
-| `POST /api/delivery/requests/:id/decide` | BRD: product owner · architecture: tech lead, Head of Tech · never the asker | `{ doc: brd \| architecture, version, approve, note?, needsDesign? }`. `409 stale` when a newer version exists. |
-| `POST /api/delivery/requests/:id/back` | whoever may take that decision | `{ to: brd_review \| interview \| design_review \| release, seen, note? }`. Takes an approval back. `seen` is the id of the newest activity line the person had in front of them: `409 stale` when a person did something after it, or when a planned story is finished. What can be taken back, and what that sets aside, is in `back` of the request. |
-| `POST /api/delivery/requests/:id/hold` `cancel` `reopen` `retry` `comment` `change` `story` | by rule | Pause or resume, stop, bring back, let a failed agent try again, comment, change what was asked, move a story. Each answers with the request as it is now. |
-| `GET /api/delivery/requests/:id/documents/:kind/:version` | asker, or sees all | One version's text. Add `/file?format=docx`, `md` or `html` to download it. |
-| `POST /api/delivery/similar` | can raise | `{ title, text }`. Earlier requests that share most of their words, with `mayOpen`. |
-| `POST /api/delivery/requests/:id/code` | developer, tech lead | `{ refs[], note? }`. The Coding agent writes these stories. |
-| `POST /api/delivery/requests/:id/code/decide` | developer, tech lead, not the one who asked for it | `{ ref, version, approve, note? }`. Approving a failed verdict needs a note. |
-| `POST /api/delivery/requests/:id/code/back` | developer, tech lead, not the one who asked for it | `{ ref, version }`. Takes the approval of the code back, unless it is in a pull request already. |
-| `POST /api/delivery/requests/:id/code/stop` `code/pull` | developer, tech lead | `{ ref }`. Take the story back from the agents, or push approved code to the repository as a pull request. |
-| `POST /api/delivery/requests/:id/repository` | developer, tech lead | `{ name?, home?: github \| aws }`. Makes the private repository of a new project now, under another name or in another place if given ([docs/code-homes.md](docs/code-homes.md)). |
-| `GET /api/delivery/requests/:id/code/:ref/:version` | seats that read code | The files, and for QA what each hidden test found. |
-| `POST /api/delivery/requests/:id/check` | developer, tech lead, QA | `{ kind: smoke \| load, target }`. Runs the test plan's test on an allowed test site. Takes up to half a minute. |
-| `POST /api/delivery/requests/:id/release` | QA, not the asker | `{ version, since, approve, note?, reopen[]? }`. Accept, or send stories back. `since` is `waiting.since` as the person saw it. |
-| `GET /api/delivery/crew` | sees all requests | What the orchestrator sees: every agent with its tools, instructions, work and results, what needs somebody, and the new projects. |
+| `GET /api/floor` | every seat | Everything the screens show at once: the requests this person may see, the crew with its numbers, budgets, activity, the black box (seats that may read it), and what is connected. |
+| `GET /api/floor/requests/:id` | asker, or sees all | One request with its whole case file. `live` says what this person may do beyond the open gate. |
+| `POST /api/floor/requests` | can raise | `{ text, channel?, priority?, projects?, dept?, key? }`. Intake starts at once. The same `key` raises one request. |
+| `POST /api/floor/requests/:id/pick` | asker | `{ ids[] }`. H0: the needs to take up; each further one gets a request of its own. An empty list takes up nothing. |
+| `POST /api/floor/requests/:id/gate` | whoever signs that gate | `{ choice, note?, gate, since }`. H1, H2, H4, H5, H6. `since` is `stepStartedAt` as the person saw it: `409 stale` when the gate opened again. `403 own_work` for one's own work. |
+| `POST /api/floor/requests/:id/build` `confirm` `build-myself` `pushed` | developer, tech lead | `/agent build`, `/confirm`, or building it by hand. |
+| `POST /api/floor/requests/:id/answer` | the role that was asked | `{ text, askedAt }`. |
+| `POST /api/floor/requests/:id/test` | developer, tech lead, QA | `{ scope: smoke \| load \| all }`, against the test site in `CHECK_TARGETS`. |
+| `POST /api/floor/requests/:id/back` | whoever may take that decision | `{ stage, note? }`. Takes a decision back, until the change is merged. |
+| `POST /api/floor/requests/:id/hold` `agents` `stop` `reopen` `comment` | by rule | Pause or resume (also after three failed tries), agents off for this item, stop, open again, comment. |
+| `GET /api/floor/requests/:id/documents/:doc` | by rule and wall | One document. Add `/file?format=docx`, `md` or `html` to download it. |
+| `POST /api/floor/settings` | by rule | Pause an agent, set ceilings and budgets, ask for or answer a top-up. |
 | `GET /api/delivery/jira` | super admin | Whether Jira is connected, the last sync, and which Jira account is which seat. |
 | `POST /api/delivery/jira/people` | super admin | `{ accountId, userId \| null }`: links a Jira account to a seat, or unlinks it. |
 | `POST /api/delivery/jira/sync` | super admin | One full pass now. |
@@ -190,53 +180,33 @@ the job (`src/radar/jobs.ts`), fencing the card and the memory answer as data �
 the agent → it saves the whole run and writes `radar.run` to the audit log. If project memory does not
 answer, the agent still works from the card alone, and the run says so.
 
-### The delivery pipeline (`src/delivery/`)
+### The floor (`src/delivery/`)
 
-Five agents and one orchestrator take a request from a first message to a result QA accepted. People approve at
-every gate, in the app or in Jira.
+Eight agents, twelve subagents and one orchestrator take a request from a first message to live. The steps, who signs
+each gate and what comes out are in [how it is built](docs/architecture.md); the rest is in
+[the agents and the orchestrator](docs/agents.md) · [context and memory](docs/context-and-memory.md) ·
+[testing](docs/testing.md) · [Jira](docs/jira.md) · [mockups in the real look](docs/looks.md) ·
+[where code lives](docs/code-homes.md) · [running it](docs/runbook.md).
 
-| Stage | Who acts | What happens |
-|---|---|---|
-| Read the request | POA | Requirements with the exact words they come from, acceptance criteria, what TLE already has. Stops and asks when it was asked before. |
-| Answer questions | asker, product owner, tech lead | Only when an answer changes what gets built. At most 3 rounds, or "go ahead with assumptions". |
-| Approve the BRD | product owner, not the asker | BRD and mockup. Asking for changes makes a new version. |
-| Design questions | developer, tech lead, Head of Tech | Only when the work needs a design. At most 5 rounds and 16 questions, then every decision is read back and a person confirms. |
-| Write, then approve the architecture | Architecture agent, then tech lead or Head of Tech, not the asker | A 19-section document with diagrams and the standards check. |
-| Split into stories | POA | Each traces to requirements, with acceptance criteria, tests and what it waits for. |
-| Write the tests | Testing agent | Hidden acceptance tests from the BRD, before any code. A smoke test, a load test and the steps to accept. |
-| Plan the release | AWS DevOps agent | What changes in AWS, each step with its undo, alarms, cost. |
-| Build | the team, or the Coding agent when a developer asks | The Testing agent reads the agent's code against the hidden tests; a person who did not ask for it approves. |
-| Accept and release | QA, not the asker | Accept, or send stories back. Not while the last smoke test failed. |
-
-Read more in [docs/](docs/): [how it is built](docs/architecture.md) · [the agents and the orchestrator](docs/agents.md)
-· [context and memory](docs/context-and-memory.md) · [testing, with smoke and load tests](docs/testing.md) ·
-[Jira](docs/jira.md) · [mockups in the real look](docs/looks.md) · [running it](docs/runbook.md)
-
-- **An approval can be taken back** (`goBack.ts`): the request waits at that decision again and what came after it is set aside.
-  Stories people added by hand stay, but the agents stop on them. A pull request stays open, and the page says so.
-- **One engine, two doors.** `engine.ts`, `changes.ts`, `crewChanges.ts` and `goBack.ts` hold every change. The API and the Jira link both
-  call them, so a click here and a move in Jira meet the same rules (`deliveryRules.ts`).
-- **The history is the source of truth.** Each change and its line in `delivery_events` are one transaction.
-  The lifecycle (when each stage began, how long it took, who moved it on) is worked out from those lines.
-- **Memory and context.** Every agent job reads TLE's business context (the Radar's Business context), the
-  team's project memory (asked with the request id as the task), earlier requests like this one, and the
-  request's own case file: answers, decisions and comments. `delivery_runs` keeps what each job read.
-- **The model proposes, code decides.** Answers are JSON checked by zod and by each job's own checks: quotes
-  must be in the request, every requirement needs a story, every decision and standard needs an answer. A
-  refused answer goes back with the reason, 3 tries in all. The BRD is written by code from the checked
-  answer. Without project memory nothing is ever marked "already there".
+- **One engine, two doors.** `engine.ts` and `actions.ts` hold every change. The API and the Jira link both call them, so a
+  click here and a move in Jira meet the same rules (`deliveryRules.ts`).
+- **The case file is the source of truth.** Each change and its message in `delivery_events` are one transaction.
+- **The model proposes, code decides.** Answers are JSON checked by zod and by each job's own checks. A refused answer
+  goes back with the reason, 3 tries in all. Without project memory nothing is ever called "already there".
+- **A decision can be taken back** until the change is merged. What came after it is set aside, not erased.
+- **What no agent can do here** is said, not acted out: nobody has AWS access, no code is run, and no test site is called
+  unless one is set up. A person says when a release is live.
 - **Standards.** Only 38 of TLE's 62 mandatory standards are checked: the wording of the other 24 is not in
-  FlightDeck yet, and every document says so. Add them to `architectureKnowledge.json`.
+  FlightDeck yet, and every tech spec says so. Add them to `architectureKnowledge.json`.
 - **Jobs survive restarts.** A job claims its request with a token; an answer that comes back after the
   request moved on is kept but not used. A stopped server gives its jobs back. At most 3 jobs run at once.
-- **Daily limits**, so nobody can run up the bill, here or through Jira: 10 new requests a person and 60 in all;
-  80 agent jobs a request, 200 a person's requests and 400 in all. A request that meets a limit says so and
-  goes on the next day (`deliveryRules.ts`).
-- **Who sees what.** POA's words go straight to the person who asked, so it gets other people's requests in
-  full only when that person may see them all; otherwise only their name and stage. What a job read is shown only to seats that
-  follow every request.
-- **Files and pages from outside are not trusted.** Uploads are read in one pass with a size limit (`radar/markup.ts`), and
-  a mockup keeps only plain page elements and styles (`mockupHtml.ts`) before it is shown or attached in Jira.
+- **Daily limits**: 10 new requests a person and 60 in all; 120 agent jobs a request, 300 a person's requests and 600 in all
+  (`deliveryRules.ts`), besides the ceilings and budgets people set.
+- **Who sees what.** What Intake and Requirements write goes straight to the person who asked, so they get other people's
+  requests in full only when that person may see them all. Walls keep hidden tests, prompts and code from seats that may not
+  see them.
+- **Pages from an agent are not trusted.** A mockup keeps only plain page elements and styles (`mockupHtml.ts`) before it is
+  shown or attached in Jira.
 - Personal details (emails, phone numbers, Aadhaar, PAN) are removed before anything is saved or sent.
 
 ### Sign-in safety
@@ -362,7 +332,7 @@ address. `TRUST_PROXY_HOPS` is only the fallback when the header is missing. Che
 
 | Command | What it does |
 |---|---|
-| `npm run agents:sync` / `agents:check` | Creates or updates FlightDeck's agents in Open WebUI and checks that each one answers: the Radar's (`src/radar/radarAgents.json`; the app keeps a copy for its labels, so change both) and the delivery pipeline's (`src/delivery/deliveryAgents.json`). Add `-- --only delivery` for one group. |
+| `npm run agents:sync` / `agents:check` | Creates or updates FlightDeck's agents in Open WebUI and checks that each one answers: the Radar's (`src/radar/radarAgents.json`; the app keeps a copy for its labels, so change both), the later phases' (`src/delivery/plannedAgents.json`) and the pipeline's (`src/delivery/deliveryAgents.json`). Add `-- --only delivery` for one group. |
 | `npm run jira:setup` | Checks the Jira token, makes the project if it is not there, and checks its item types. |
 | `npm run looks:sync -- <app> <folder>` | Takes how an application looks from a checkout of its frontend, for mockups ([docs/looks.md](docs/looks.md)). |
 | `npm run looks:push -- <app>` | Saves that look in the database of `DATABASE_URL`, where the live server reads it. Changes one row, never the tables. |

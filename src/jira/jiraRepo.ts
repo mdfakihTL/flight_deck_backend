@@ -5,7 +5,8 @@ import type { Category, JiraIssue } from './jiraClient.js';
 
 /** What FlightDeck remembers about Jira: which item is what, what it last saw there, and whose account is whose seat. */
 
-export type LinkRole = 'root' | 'questions' | 'brd' | 'design_questions' | 'design' | 'story' | 'release';
+/** brd, design, design_questions and release are of the flow before this one (see isEarlier in gates.ts). */
+export type LinkRole = 'root' | 'questions' | 'gate' | 'story' | 'brd' | 'design_questions' | 'design' | 'release';
 
 export interface LinkRow {
   id: string;

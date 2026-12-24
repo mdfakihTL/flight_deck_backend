@@ -92,10 +92,18 @@ export const TOOLS: Readonly<Record<ToolName, ToolInfo>> = {
   },
 };
 
-export const AGENT_TOOLS: Readonly<Record<AgentId, readonly ToolName[]>> = {
-  'flightdeck-poa': ['find_similar_feature', 'ask_project_memory', 'search_business_context', 'find_past_requests'],
-  'flightdeck-architect': ['look_up_table', 'look_up_api', 'find_similar_feature', 'ask_project_memory', 'read_standards', 'find_past_requests', 'list_code_files', 'read_code_file'],
-  'flightdeck-tester': ['find_existing_tests', 'what_a_change_touches', 'look_up_api', 'search_business_context', 'list_code_files', 'read_code_file'],
-  'flightdeck-devops': ['ask_project_memory', 'find_past_requests', 'list_code_files', 'read_code_file'],
-  'flightdeck-coder': ['list_code_files', 'read_code_file', 'look_up_table', 'look_up_api', 'search_project_code'],
+const CODE: readonly ToolName[] = ['list_code_files', 'read_code_file'];
+/** What is not here has no tools: it works from what the job gives it. */
+export const AGENT_TOOLS: Readonly<Partial<Record<AgentId, readonly ToolName[]>>> = {
+  intake: ['search_business_context', 'ask_project_memory'],
+  'dup-finder': ['find_similar_feature', 'find_past_requests', 'ask_project_memory'],
+  requirements: ['find_similar_feature', 'ask_project_memory', 'search_business_context', 'find_past_requests'],
+  specs: ['look_up_table', 'look_up_api', 'find_similar_feature', 'ask_project_memory', 'read_standards', 'search_business_context', ...CODE],
+  uxui: ['find_similar_feature', 'search_business_context'],
+  devops: ['ask_project_memory', 'what_a_change_touches', 'find_existing_tests', 'look_up_table', ...CODE],
+  coding: ['look_up_table', 'look_up_api', 'search_project_code', ...CODE],
+  'coding-engine': ['look_up_table', 'look_up_api', 'search_project_code', ...CODE],
+  testing: ['find_existing_tests', 'what_a_change_touches', 'look_up_api', ...CODE],
+  'hidden-test-writer': ['look_up_api', 'search_business_context'],
+  'bug-repro': ['search_project_code', 'look_up_api', 'look_up_table', 'what_a_change_touches', 'ask_project_memory', ...CODE],
 };

@@ -35,6 +35,8 @@ export interface Turn {
   toolCalls: ToolCall[];
   /** Goes back unchanged in the next turn: the model signs its own tool calls and refuses them without. */
   message: ChatMessage;
+  /** What the model says this turn used, when it says so. */
+  tokens?: number;
 }
 
 export interface ChatOptions {
@@ -91,11 +93,16 @@ interface RawCall {
   id?: string;
   function?: { name?: string; arguments?: string };
 }
+interface Usage {
+  total_tokens?: unknown;
+}
 interface RawMessage {
   content?: unknown;
   tool_calls?: RawCall[];
+  usage?: Usage;
 }
 interface Piece {
+  usage?: Usage | null;
   choices?: { delta?: RawMessage }[];
   error?: unknown;
 }
@@ -122,10 +129,16 @@ function streamedMessage(body: string): RawMessage | null {
   if (pieces.some((p) => p === null || (typeof p === 'object' && p.error))) return null;
   const deltas = pieces.map((p) => p?.choices?.[0]?.delta);
   const calls = joinCalls(deltas.flatMap((d) => d?.tool_calls ?? []));
-  return { content: deltas.map((d) => d?.content).filter((c): c is string => typeof c === 'string').join(''), ...(calls.length ? { tool_calls: calls } : {}) };
+  const usage = pieces.map((p) => p?.usage).filter((u) => u !== null && u !== undefined).at(-1);
+  return { ...(usage ? { usage } : {}), content: deltas.map((d) => d?.content).filter((c): c is string => typeof c === 'string').join(''), ...(calls.length ? { tool_calls: calls } : {}) };
 }
 
-const wholeMessage = (body: unknown): RawMessage | undefined => (body as { choices?: { message?: RawMessage }[] } | null)?.choices?.[0]?.message;
+const wholeMessage = (body: unknown): RawMessage | undefined => {
+  const b = body as { choices?: { message?: RawMessage }[]; usage?: Usage } | null;
+  const m = b?.choices?.[0]?.message;
+  return m && b?.usage ? { ...m, usage: b.usage } : m;
+};
+const tokensOf = (m: RawMessage | undefined): number | undefined => (typeof m?.usage?.total_tokens === 'number' && m.usage.total_tokens > 0 ? m.usage.total_tokens : undefined);
 
 export function createOpenWebUIClient(cfg: OpenWebUIConfig, fetchImpl: Fetch = fetch, now: () => number = Date.now): OpenWebUIClient {
   const auth = { Authorization: `Bearer ${cfg.key}` };
@@ -180,7 +193,7 @@ export function createOpenWebUIClient(cfg: OpenWebUIConfig, fetchImpl: Fetch = f
       {
         method: 'POST',
         headers: { ...auth, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, stream: opts?.stream ?? false, messages, ...(opts?.tools?.length ? { tools: opts.tools } : {}), ...(opts?.effort ? { reasoning_effort: opts.effort } : {}) }),
+        body: JSON.stringify({ model, stream: opts?.stream ?? false, messages, ...(opts?.stream ? { stream_options: { include_usage: true } } : {}), ...(opts?.tools?.length ? { tools: opts.tools } : {}), ...(opts?.effort ? { reasoning_effort: opts.effort } : {}) }),
       },
       opts?.timeoutMs ?? CHAT_TIMEOUT_MS,
     ).catch(async (e: unknown) => {
@@ -190,8 +203,10 @@ export function createOpenWebUIClient(cfg: OpenWebUIConfig, fetchImpl: Fetch = f
     const content = typeof m?.content === 'string' ? m.content : '';
     const raw = (m?.tool_calls ?? []).map((c, n) => ({ ...c, id: c.id ?? `call_${n}` }));
     const toolCalls = raw.flatMap((c) => (c.function?.name ? [{ id: c.id, name: c.function.name, arguments: c.function.arguments ?? '' }] : []));
-    if (!content.trim() && toolCalls.length === 0) throw new UpstreamError('openwebui', 'Open WebUI answered, but not with a chat reply.');
-    return { content, toolCalls, message: { role: 'assistant', content: content || null, ...(raw.length ? { tool_calls: raw } : {}) } };
+    // An empty answer now and then is the model stumbling: it may well work the next time.
+    if (!content.trim() && toolCalls.length === 0) throw new UpstreamError('openwebui', 'Open WebUI answered, but not with a chat reply.', 502);
+    const tokens = tokensOf(m);
+    return { content, toolCalls, ...(tokens !== undefined ? { tokens } : {}), message: { role: 'assistant', content: content || null, ...(raw.length ? { tool_calls: raw } : {}) } };
   }
 
   return {
@@ -199,7 +214,8 @@ export function createOpenWebUIClient(cfg: OpenWebUIConfig, fetchImpl: Fetch = f
     converse,
     chat: async (model, prompt, opts) => {
       const { content } = await converse(model, [{ role: 'user', content: prompt }], opts);
-      if (!content.trim()) throw new UpstreamError('openwebui', 'Open WebUI answered, but not with a chat reply.');
+      // It wanted to use a tool where none was offered: asked again, it answers.
+      if (!content.trim()) throw new UpstreamError('openwebui', 'Open WebUI answered, but not with a chat reply.', 502);
       return content;
     },
   };
