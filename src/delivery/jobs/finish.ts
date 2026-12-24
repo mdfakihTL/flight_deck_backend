@@ -69,9 +69,9 @@ async function check(i: JobInput, c: CodeRow): Promise<Apply> {
   const { got } = i;
   const story = got.stories.find((s) => s.ref === c.story_ref);
   if (!story) throw new Error(`no story ${c.story_ref}`);
-  // Without a repository the other stories' code is only here.
+  // Without a repository the other stories' code is only here, for the agent to open.
   if (!i.host) i.lay(builtFiles(await listCode(i.db, i.request.id), got.stories));
-  const { value: v } = await checkCode(i.chat, { story, tests: testsFor(story, hiddenOf(got.docs)), files: c.files, summary: c.summary, architecture: newest(got.docs, 'spec')?.body ?? null, shared: got, sawRepository: c.base_commit !== '' });
+  const { value: v } = await checkCode(i.chat, { story, tests: testsFor(story, hiddenOf(got.docs)), files: c.files, summary: c.summary, architecture: newest(got.docs, 'spec')?.body ?? null, shared: got, sawRepository: c.base_commit !== '', opened: i.opened });
   return async (tx, now) => {
     await patchRequest(tx, now.id, FREE);
     await saveCheck(tx, c.id, 'checked', v);

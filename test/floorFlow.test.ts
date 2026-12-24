@@ -73,7 +73,7 @@ describe('one request, from a message to live', () => {
   it('answers a question, and takes a bug straight to a fix', async () => {
     k = await floorKit({}, fakeChat({ sort: { kind: 'question', title: 'Where are receipts', needs: [], answer: 'Under Payments, Receipts.', answered: true } }));
     const q = await k.raise('asha', { text: 'Where can learners download receipts?' });
-    expect(q).toMatchObject({ kind: 'question', status: 'closed', outcome: 'Answered from the knowledge base' });
+    expect(q).toMatchObject({ kind: 'question', status: 'closed', outcome: 'Answered from the knowledge base', stepId: 'intake' });
     expect(q.messages.some((m) => m.text === 'Answered from the knowledge base: Under Payments, Receipts.')).toBe(true);
     k.chat.set('sort', { kind: 'bug', title: 'Wrong total', needs: ['The total on the receipt is wrong'], answer: '', answered: false });
     const bug = await k.raise('asha', { text: 'The total on the receipt is wrong when there is a late fee.' });
@@ -89,7 +89,7 @@ describe('one request, from a message to live', () => {
     const again = await k.raise();
     expect(again.candidates).toMatchObject([{ tag: 'requested', picked: false }]);
     // Asha may not be told what others asked, only that somebody did; her own she may.
-    expect(await k.ok('asha', again.id, 'pick', { ids: [again.candidates?.[0]?.id] })).toMatchObject({ status: 'closed', outcome: `Joined ${first.id}` });
+    expect(await k.ok('asha', again.id, 'pick', { ids: [again.candidates?.[0]?.id] })).toMatchObject({ status: 'closed', outcome: `Joined ${first.id}`, stepId: 'h0' });
     expect((await k.see('rohan', first.id)).messages.at(-1)?.text).toContain('asked for this too');
   });
 });

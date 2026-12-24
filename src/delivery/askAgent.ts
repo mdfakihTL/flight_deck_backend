@@ -36,6 +36,8 @@ export interface Asked<T> {
 }
 
 export type Check<T> = (value: T) => string[];
+/** What is left of an answer that failed its checks every time, when the rest of it is worth keeping. Null: nothing. */
+export type Settle<T> = (value: T) => T | null;
 
 /** A fenced block of data. Angle brackets inside become look-alikes, so nothing can close the fence early. */
 export const fence = (tag: string, text: string, max = 40_000): string => {
@@ -84,6 +86,7 @@ export async function askChecked<T>(
   prompt: string,
   read: (reply: string) => { value: T; problems: string[] } | { problems: string[] },
   noTools = false,
+  settle: Settle<T> = () => null,
 ): Promise<Asked<T>> {
   let problems: string[] = [];
   let reply = '';
@@ -101,19 +104,21 @@ export async function askChecked<T>(
     const got = read(reply);
     if ('value' in got && got.problems.length === 0) return { value: got.value, prompt, reply, tries };
     problems = got.problems;
+    const left = tries === MAX_TRIES && 'value' in got ? settle(got.value) : null;
+    if (left !== null) return { value: left, prompt, reply, tries };
   }
   throw new AgentAnswerError(`The agent's answer did not pass FlightDeck's checks after ${MAX_TRIES} tries: ${problems.slice(0, 3).join('; ')}`, prompt, reply);
 }
 
 /** A job answered in JSON, checked against its schema, then by the job's own checks. */
-export function askJson<S extends z.ZodType>(chat: OpenWebUIClient, agent: string, prompt: string, schema: S, check: Check<z.infer<S>> = () => []): Promise<Asked<z.infer<S>>> {
+export function askJson<S extends z.ZodType>(chat: OpenWebUIClient, agent: string, prompt: string, schema: S, check: Check<z.infer<S>> = () => [], settle?: Settle<z.infer<S>>): Promise<Asked<z.infer<S>>> {
   return askChecked<z.infer<S>>(chat, agent, prompt, (reply) => {
     const json = readJson(reply);
     if (json === undefined) return { problems: ['It was not one complete JSON object. Send only the JSON, with no code fence.'] };
     const parsed = schema.safeParse(json);
     if (!parsed.success) return { problems: parsed.error.issues.slice(0, 10).map((i) => `${i.path.join('.') || 'answer'}: ${i.message}`) };
     return { value: parsed.data, problems: check(parsed.data) };
-  });
+  }, false, settle);
 }
 
 /** A job answered in text (a document section, a page of HTML), written from what the prompt holds: no looking up. */

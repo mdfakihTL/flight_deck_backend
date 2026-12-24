@@ -12,7 +12,8 @@ import { line } from './words.js';
 /**
  * The Testing agent and its Hidden Test Writer. Before any code, the acceptance tests are written from the BRD, and the
  * build side never sees them. After a code change each test is judged by reading the code. The model proposes; the
- * checks here decide: a "met" must quote code that is really there, and the verdict is worked out from the answers.
+ * checks here decide: a "met" must quote code that is really there, in the change or in a file the agent read, and the
+ * verdict is worked out from the answers.
  */
 
 const TESTER = modelOf('testing');
@@ -158,8 +159,7 @@ const squeeze = (s: string): string => s.replace(/\s+/g, ' ').trim();
 /** The quoted code is really in that file, whatever its indentation. */
 export function isInFile(quote: string, path: string, files: readonly CodeFile[]): boolean {
   const q = squeeze(quote);
-  const f = files.find((x) => x.path === path);
-  return q.length >= 4 && f !== undefined && squeeze(f.content).includes(q);
+  return q.length >= 4 && files.some((f) => f.path === path && squeeze(f.content).includes(q));
 }
 
 /** This many words in a row are never the same by chance. */
@@ -178,24 +178,76 @@ export function echoes(said: readonly string[], tests: readonly TestCase[], open
 /** All that goes on to the people and the agent who write the code. */
 const passedOn = (c: RawCheck): string[] => [c.summary, ...c.results.map((r) => r.why), ...c.security.flatMap((s) => [s.problem, s.fix]), ...c.unasked.map((u) => u.what)];
 
-export function codeCheckProblems(c: RawCheck, tests: readonly TestCase[], files: readonly CodeFile[], open = ''): string[] {
+/** What may be quoted: this change, and the other files the agent opened. A file of this change counts only as this change has it. */
+const quotable = (files: readonly CodeFile[], also: readonly CodeFile[]): CodeFile[] => [...files, ...also.filter((f) => !files.some((x) => x.path === f.path))];
+
+/** The file an agent means, when it leaves out the start of the path. Unknown or unclear: as it wrote it. */
+function pathIn(path: string, known: readonly CodeFile[]): string {
+  if (known.some((f) => f.path === path)) return path;
+  const end = path.replace(/^(\.?\/)+/, '');
+  const like = [...new Set(known.map((f) => f.path).filter((p) => p === end || p.endsWith(`/${end}`)))];
+  return end && like.length === 1 && like[0] ? like[0] : path;
+}
+const withPaths = (c: RawCheck, known: readonly CodeFile[]): RawCheck => ({
+  ...c,
+  results: c.results.map((r) => ({ ...r, file: pathIn(r.file, known) })),
+  security: c.security.map((s) => ({ ...s, file: pathIn(s.file, known) })),
+  unasked: c.unasked.map((u) => ({ ...u, file: pathIn(u.file, known) })),
+});
+
+/** What is wrong with a quote: the file, or the words. The agent can only put right what it is told. */
+function noProof(path: string, files: readonly CodeFile[], known: readonly CodeFile[]): string {
+  if (!known.some((f) => f.path === path)) return `${path.slice(0, 200) || 'no file'} is neither in this change nor a file you read whole with read_code_file: name the file the code is in`;
+  return `these words are not in ${path}${files.some((f) => f.path === path) ? ' as this change has it' : ''}: quote the exact code`;
+}
+
+/** Quotes that are not there. `known`: this change, and what else the agent read. */
+const proofProblems = (c: RawCheck, files: readonly CodeFile[], known: readonly CodeFile[]): string[] => [
+  ...c.results.filter((r) => r.verdict === 'met' && !isInFile(r.quote, r.file, known)).map((r) => `${r.test}: "met" needs a quote from the code, and ${noProof(r.file, files, known)}. Or say cannot_tell`),
+  ...c.security.filter((s) => !isInFile(s.quote, s.file, known)).map((s) => `security, ${s.file.slice(0, 200)}: keep this worry, but ${noProof(s.file, files, known)}`),
+];
+
+/** Everything else that an answer must keep to, with or without proof. */
+function answerProblems(c: RawCheck, tests: readonly TestCase[], files: readonly CodeFile[], open: string, known: readonly CodeFile[]): string[] {
   const given = c.results.map((r) => r.test);
   return [
     ...tests.filter((t) => !given.includes(t.id)).map((t) => `${t.id} has no result`),
     ...given.filter((g, i) => given.indexOf(g) !== i).map((g) => `${g} has two results`),
     ...c.results.filter((r) => !tests.some((t) => t.id === r.test)).map((r) => `${r.test} is not one of the tests`),
-    ...c.results.filter((r) => r.verdict === 'met' && !isInFile(r.quote, r.file, files)).map((r) => `${r.test}: "met" needs a quote copied from the file it names. Copy the exact code, or say cannot_tell`),
-    ...c.security.filter((s) => !isInFile(s.quote, s.file, files)).map((s) => `security, ${s.file}: quote the exact code that is unsafe`),
     ...(passedOn(c).some((t) => /\bT\d{1,3}\b/.test(t)) ? ['never name a test (T1, T2…) in why, summary, problem, fix or what. Say what the code gets wrong'] : []),
     ...(echoes(passedOn(c), tests, open) ? ['why, summary, problem, fix or what repeats the words of a hidden test. Say in your own short words what the code gets wrong'] : []),
     ...c.unasked.filter((u) => !files.some((f) => f.path === u.file)).map((u) => `unasked: ${u.file} is not a file of this change`),
-    ...(copiedFrom(passedOn(c).join('\n'), files) ? ['why, summary, problem, fix and what are read by people who may not see the code: say it in words, without copying lines'] : []),
+    ...(copiedFrom(passedOn(c).join('\n'), known) ? ['why, summary, problem, fix and what are read by people who may not see the code: say it in words, without copying lines'] : []),
   ];
 }
 
+/** `also`: files that are not of this change, and that the agent opened while it judged. */
+export function codeCheckProblems(raw: RawCheck, tests: readonly TestCase[], files: readonly CodeFile[], open = '', also: readonly CodeFile[] = []): string[] {
+  const known = quotable(files, also);
+  const c = withPaths(raw, known);
+  return [...answerProblems(c, tests, files, open, [...files, ...also]), ...proofProblems(c, files, known)];
+}
+
+const NOT_SHOWN = 'The Testing agent thinks so, but could not show the code that does it. A person must look.';
+/**
+ * Asked every time and still without proof. Then "met" becomes a question for a person, so nothing counts as met that
+ * was not shown, and one bad quote does not hold up the request. A security worry stays, without its quote.
+ */
+const withoutProof = (c: RawCheck, known: readonly CodeFile[]): RawCheck => ({
+  ...c,
+  results: c.results.map((r) => (r.verdict === 'met' && !isInFile(r.quote, r.file, known) ? { ...r, verdict: 'cannot_tell' as const, file: '', quote: '', why: NOT_SHOWN } : r)),
+  security: c.security.map((s) => (isInFile(s.quote, s.file, known) ? s : { ...s, quote: '' })),
+});
+
 const WORST = { met: 0, cannot_tell: 1, not_met: 2 } as const;
 
-export function judge(c: RawCheck, tests: readonly TestCase[]): { verdict: Verdict; findings: Findings; results: TestResult[] } {
+const isSerious = (s: { severity: string }): boolean => s.severity === 'critical' || s.severity === 'high';
+
+/**
+ * The verdict, by rule. A worry about a file that is not in this change cannot send the story back: its author did not
+ * write that file. It is written into the evidence, and a serious one means that a person must look.
+ */
+export function judge(c: RawCheck, tests: readonly TestCase[], files: readonly CodeFile[]): { verdict: Verdict; findings: Findings; results: TestResult[] } {
   const results = tests.map((t): TestResult => {
     const r = c.results.find((x) => x.test === t.id);
     return { test: t.id, requirement: t.requirement, title: t.title, verdict: r?.verdict ?? 'cannot_tell', file: r?.file ?? '', quote: r?.quote ?? '', why: r?.why ?? 'No result.' };
@@ -205,16 +257,18 @@ export function judge(c: RawCheck, tests: readonly TestCase[]): { verdict: Verdi
     const worst = results.filter((r) => r.requirement === id).reduce((a, b) => (WORST[b.verdict] > WORST[a.verdict] ? b : a));
     return { id, verdict: worst.verdict, why: worst.verdict === 'met' ? '' : worst.why };
   });
-  const unsafe = c.security.some((s) => s.severity === 'critical' || s.severity === 'high');
-  const verdict: Verdict = count('not_met') > 0 || unsafe ? 'fail' : count('cannot_tell') > 0 || tests.length === 0 ? 'unsure' : 'pass';
-  return { verdict, results, findings: { summary: c.summary, tests: { met: count('met'), notMet: count('not_met'), cannotTell: count('cannot_tell'), total: results.length }, requirements, security: c.security, unasked: c.unasked } };
+  const ours = c.security.filter((s) => files.some((f) => f.path === s.file));
+  const elsewhere = c.security.filter((s) => !ours.includes(s));
+  const summary = [c.summary, ...elsewhere.map((s) => `A ${s.severity} worry about ${s.file.slice(0, 200)}, which is not part of this change: ${s.problem}${isSerious(s) ? ' A person must look.' : ''}`)].join(' ');
+  const verdict: Verdict = count('not_met') > 0 || ours.some(isSerious) ? 'fail' : count('cannot_tell') > 0 || tests.length === 0 || elsewhere.some(isSerious) ? 'unsure' : 'pass';
+  return { verdict, results, findings: { summary, tests: { met: count('met'), notMet: count('not_met'), cannotTell: count('cannot_tell'), total: results.length }, requirements, security: ours, unasked: c.unasked } };
 }
 
 /** What the Coding agent hears when its code goes back: what is wrong, never the test that found it. */
 export const feedbackFrom = (f: Findings): string =>
   [
     ...f.requirements.filter((r) => r.verdict === 'not_met').map((r) => `${r.id} is not met: ${r.why}`),
-    ...f.security.filter((s) => s.severity === 'critical' || s.severity === 'high').map((s) => `Unsafe (${s.severity}) in ${s.file}: ${s.problem} Fix: ${s.fix}`),
+    ...f.security.filter(isSerious).map((s) => `Unsafe (${s.severity}) in ${s.file}: ${s.problem} Fix: ${s.fix}`),
     ...f.unasked.map((u) => `Nobody asked for this in ${u.file}: ${u.what}`),
   ].join('\n');
 
@@ -228,11 +282,11 @@ export const BLIND = 'It was written without seeing the project’s own code, so
 
 export async function checkCode(
   chat: OpenWebUIClient,
-  i: { story: StoryRow; tests: readonly TestCase[]; files: readonly CodeFile[]; summary: string; architecture: string | null; shared: Shared; sawRepository: boolean },
+  i: { story: StoryRow; tests: readonly TestCase[]; files: readonly CodeFile[]; summary: string; architecture: string | null; shared: Shared; sawRepository: boolean; opened?: () => readonly CodeFile[] },
 ): Promise<Asked<ReturnType<typeof judge>>> {
   const prompt = joinPrompt([
     'REAL RUN. Job: check this code change by reading it.',
-    'Reply with one JSON object only, no code fence: {"results": [{"test": "T1", "verdict": "met | not_met | cannot_tell", "file": "path of the file that proves it", "quote": "the exact code, copied character for character, at most three lines", "why": "one sentence, without repeating the test"}], "security": [{"severity": "critical | high | medium | low", "file": "path", "quote": "exact code", "problem": "...", "fix": "..."}], "unasked": [{"file": "path", "what": "something the story does not need"}], "summary": "two sentences for the reviewer"}',
+    'Reply with one JSON object only, no code fence: {"results": [{"test": "T1", "verdict": "met | not_met | cannot_tell", "file": "path of the file that proves it: one of this change, or one you read whole with read_code_file", "quote": "the exact code, copied character for character, at most three lines", "why": "one sentence, without repeating the test"}], "security": [{"severity": "critical | high | medium | low", "file": "path, in full", "quote": "exact code", "problem": "...", "fix": "..."}], "unasked": [{"file": "path", "what": "something the story does not need"}], "summary": "two sentences for the reviewer"}',
     'One result for every test. "met" only when the code itself does it; a comment or a unit test that claims it proves nothing. "cannot_tell" when it depends on code you were not given. In "why" and "summary" never quote or name a hidden test: the people who wrote the code read them.',
     `Go through this list and report in "security" what the code does not do, if this code needs it. ${SECURITY_LIST}`,
     fence('documents', `${storyLines(i.story)}\n\nWhat the author says: ${i.summary}`, 8_000),
@@ -241,8 +295,14 @@ export async function checkCode(
     fence('documents', i.architecture ?? '', 8_000),
     ...sharedBlocks(i.shared, 2_500),
   ]);
-  const got = await askJson(chat, TESTER, prompt, CodeCheckSchema, (c) => codeCheckProblems(c, i.tests, i.files, storyLines(i.story)));
-  const value = judge(got.value, i.tests);
+  const also = (): readonly CodeFile[] => i.opened?.() ?? [];
+  const open = storyLines(i.story);
+  const got = await askJson(chat, TESTER, prompt, CodeCheckSchema, (c) => codeCheckProblems(c, i.tests, i.files, open, also()), (c) => {
+    const known = quotable(i.files, also());
+    const left = withoutProof(withPaths(c, known), known);
+    return answerProblems(left, i.tests, i.files, open, [...i.files, ...also()]).length ? null : left;
+  });
+  const value = judge(withPaths(got.value, quotable(i.files, also())), i.tests, i.files);
   return { ...got, value: i.sawRepository ? value : { ...value, findings: { ...value.findings, summary: `${value.findings.summary} ${BLIND}` } } };
 }
 

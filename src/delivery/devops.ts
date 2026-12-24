@@ -167,17 +167,24 @@ const ScanSchema = z.object({
 });
 export type Scan = z.output<typeof ScanSchema> & { secrets: string[]; unread: string[] };
 
+const NOT_SHOWN = '(It could not show the exact line, so check this one yourself.)';
+
 /** Secrets are found by plain rules, the rest by the Scan Explainer reading the change. */
 export async function scanChange(chat: OpenWebUIClient, files: readonly CodeFile[], unread: OnBranch['unread'] = []): Promise<Scan> {
   const secrets = [...files.filter(holdsSecret), ...unread.filter((u) => u.secret)].map((f) => f.path);
   const closed = { secrets, unread: unread.map((u) => u.path) };
   if (files.length === 0) return { findings: [], summary: 'There was no file that could be read.', ...closed };
+  const copied = (s: z.output<typeof ScanSchema>): string[] =>
+    copiedFrom([s.summary, ...s.findings.flatMap((f) => [f.problem, f.fix])].join('\n'), files) ? ['summary, problem and fix are read by people who may not see the code: say it in words, without copying lines'] : [];
+  const shown = (f: { quote: string; file: string }): boolean => isInFile(f.quote, f.file, files);
   const { value } = await askJson(chat, modelOf('scan-explainer'), joinPrompt([
     'REAL RUN. Job: read this change for security problems and explain them in plain words, the worst first.',
     'Reply with one JSON object only, no code fence: {"findings": [{"severity": "critical | high | medium | low", "file": "path", "quote": "the exact code, copied", "problem": "what somebody could do with it", "fix": "..."}], "summary": "one or two sentences for the reviewer"}',
     `Only what this code does or fails to do. Nothing found is a good answer. ${SECURITY_LIST}`,
     dataBlock('the change', codeText(files, 60_000)),
-  ]), ScanSchema, (s) => s.findings.filter((f) => !isInFile(f.quote, f.file, files)).map((f) => `${f.file.slice(0, 100)}: quote the exact code that is unsafe`).concat(copiedFrom([s.summary, ...s.findings.flatMap((f) => [f.problem, f.fix])].join('\n'), files) ? ['summary, problem and fix are read by people who may not see the code: say it in words, without copying lines'] : []));
+  ]), ScanSchema, (s) => [...s.findings.filter((f) => !shown(f)).map((f) => `${f.file.slice(0, 100)}: quote the exact code that is unsafe`), ...copied(s)],
+  // Still not shown after every try: the reviewer hears of it all the same, and that nobody could point to it.
+  (s) => (copied(s).length ? null : { ...s, findings: s.findings.map((f) => (shown(f) ? f : { ...f, quote: '', problem: `${f.problem} ${NOT_SHOWN}` })) }));
   return { ...value, ...closed };
 }
 export const scanWords = (s: Scan): string => {

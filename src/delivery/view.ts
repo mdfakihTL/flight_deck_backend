@@ -22,10 +22,12 @@ const STATUS: Readonly<Record<Stage, string>> = {
   release: 'accepted', closed: 'closed', not_taken: 'not_taken',
 };
 const stepOf = (r: RequestRow): StepId => {
-  if (r.stage === 'closed') return 'close';
-  if (r.stage !== 'not_taken') return r.stage;
+  if (!isOver(r.stage)) return r.stage as StepId;
   const was = r.previous_stage;
-  return was === null || was === 'closed' || was === 'not_taken' ? 'intake' : was;
+  const nowhere = was === null || was === 'closed' || was === 'not_taken';
+  // Only what was released went all the way. Everything else shows the step at which it ended.
+  if (r.stage === 'closed') return nowhere || was === 'release' ? 'close' : was;
+  return nowhere ? 'intake' : was;
 };
 
 type StepState = 'readback' | 'working' | 'waiting' | 'question' | 'hold' | 'done';

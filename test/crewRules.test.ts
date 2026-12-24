@@ -123,14 +123,14 @@ describe('what the Testing agent may say', () => {
   });
 
   it('has its verdict worked out by rule', () => {
-    expect(judge(read(), tests).verdict).toBe('pass');
-    expect(judge(read({ results: [met, { ...met, test: 'T2', verdict: 'cannot_tell', why: 'Not given.' }] }), tests).verdict).toBe('unsure');
-    const bad = judge(read({ results: [met, { ...met, test: 'T2', verdict: 'not_met', why: 'A paid fee gets one too.' }] }), tests);
+    expect(judge(read(), tests, files).verdict).toBe('pass');
+    expect(judge(read({ results: [met, { ...met, test: 'T2', verdict: 'cannot_tell', why: 'Not given.' }] }), tests, files).verdict).toBe('unsure');
+    const bad = judge(read({ results: [met, { ...met, test: 'T2', verdict: 'not_met', why: 'A paid fee gets one too.' }] }), tests, files);
     expect(bad).toMatchObject({ verdict: 'fail', findings: { tests: { met: 1, notMet: 1, total: 2 }, requirements: [{ id: 'R1', verdict: 'not_met' }] } });
     expect(feedbackFrom(bad.findings)).toBe('R1 is not met: A paid fee gets one too.');
-    expect(judge(read({ security: [{ severity: 'high', file: 'src/a.ts', quote: 'send(fee);', problem: 'No check', fix: 'Check' }] }), tests).verdict).toBe('fail');
+    expect(judge(read({ security: [{ severity: 'high', file: 'src/a.ts', quote: 'send(fee);', problem: 'No check', fix: 'Check' }] }), tests, files).verdict).toBe('fail');
     // A story added by hand: nothing to check against is not a pass.
-    expect(judge(read({ results: [] }), []).verdict).toBe('unsure');
+    expect(judge(read({ results: [] }), [], files).verdict).toBe('unsure');
   });
 });
 
