@@ -20,16 +20,16 @@ const step = (name: string, path: string, expect_status: number, expect_text = '
 const API_STEPS: readonly SmokeStep[] = [
   step('The API and its database answer', '/healthz', 200, '"db":"up"'),
   step('It is FlightDeck’s API', '/', 200, 'flight-deck-backend'),
-  step('Requests are closed without a sign-in', '/api/delivery/requests', 401),
-  step('One request is closed without a sign-in', '/api/delivery/requests/REQ-1001', 401),
-  step('The orchestrator is closed without a sign-in', '/api/delivery/crew', 401),
+  step('Requests are closed without a sign-in', '/api/floor', 401),
+  step('One request is closed without a sign-in', '/api/floor/requests/REQ-1001', 401),
+  step('A document is closed without a sign-in', '/api/floor/requests/REQ-1001/documents/1', 401),
   step('The Radar is closed without a sign-in', '/api/radar/board', 401),
   step('The Jira link is closed without a sign-in', '/api/delivery/jira', 401),
   step('An address that is not there says so', '/api/nothing-here', 404),
 ];
 const APP_STEPS: readonly SmokeStep[] = [step('The app’s page opens', '/', 200, '<title>FlightDeck')];
-const SIGNED_IN: readonly string[] = ['/api/auth/me', '/api/delivery/requests', '/api/delivery/crew'];
-const GOAL: LoadGoal = { paths: ['/healthz', '/api/delivery/requests', '/api/delivery/crew', '/api/auth/me'], users: 10, seconds: 20, p95_ms: 800, max_error_rate: 0.01, why: 'The whole team at once, on the pages they open most.' };
+const SIGNED_IN: readonly string[] = ['/api/auth/me', '/api/floor'];
+const GOAL: LoadGoal = { paths: ['/healthz', '/api/floor', '/api/auth/me'], users: 10, seconds: 20, p95_ms: 800, max_error_rate: 0.01, why: 'The whole team at once, on the pages they open most.' };
 
 const originOf = (s: string): string => {
   const url = URL.parse(s);
