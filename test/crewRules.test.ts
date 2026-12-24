@@ -28,10 +28,17 @@ describe('what the Coding agent may hand in', () => {
 
   it.each([
     ['a space after the mark', '=== FILE new src/a.ts === \nconst a = 1;\n=== END FILE === '],
+    ['the word FILE left out', '=== NEW src/a.ts ===\nconst a = 1;\n=== END FILE ==='],
+    ['the word FILE at the wrong place', '=== NEW FILE: src/a.ts ===\nconst a = 1;\n=== END FILE ==='],
     ['bold marks', '**=== FILE new src/a.ts ===**\nconst a = 1;\n**=== END FILE ===**'],
     ['no word for new', '=== FILE src/a.ts ===\r\nconst a = 1;\r\n=== END FILE ===\r\n'],
     ['no end before the next file', '=== FILE new src/a.ts ===\nconst a = 1;\n=== FILE new src/z.ts ===\nconst z = 1;\n=== END FILE ==='],
   ])('reads marks that are not drawn exactly: %s', (_, reply) => expect(readFilesOf(reply).files[0]).toEqual(file('src/a.ts', 'const a = 1;\n')));
+
+  it('reads a change without the word FILE, with brackets in its path, and takes no comment for a mark', () => {
+    const reply = '{"summary": "x"}\n=== CHANGE jest.config.js ===\n# === New section ===\n=== New rules ===\nmodule.exports = {};\n=== END FILE ===\n=== NEW src/app/(dashboard)/plan/page.tsx ===\nconst a = 1;\n=== END FILE ===';
+    expect(readFilesOf(reply)).toEqual({ files: [file('jest.config.js', '# === New section ===\n=== New rules ===\nmodule.exports = {};\n', 'change'), file('src/app/(dashboard)/plan/page.tsx', 'const a = 1;\n')], cut: null });
+  });
 
   it('knows an answer that stops in the middle of a file', () => {
     expect(readFilesOf('{}\n=== FILE new src/a.ts ===\nconst a = 1;\n=== END FILE ===\n=== FILE new src/b.ts ===\nconst b')).toEqual({ files: [file('src/a.ts', 'const a = 1;\n')], cut: 'src/b.ts' });

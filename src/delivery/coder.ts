@@ -51,7 +51,14 @@ const MAX_CHANGE = 120_000;
 
 /** A model does not always draw the marks exactly: bold, a missing word, a space at the end. */
 const BEGIN = /^[\s>*#`]*={2,}\s*FILE\b:?\s*(?:(new|change)\b:?\s*)?(\S.*?)\s*={2,}[\s*`]*$/i;
+/** Without the word FILE at its place it is a mark only when a path follows: “=== New rules ===” is a comment. */
+const BEGIN_SHORT = /^[\s*`]*={2,}\s*(new|change)\b:?\s*(?:FILE\b:?\s*)?([^\s=]*[./][^\s=]*)\s*={2,}[\s*`]*$/i;
 const END = /^[\s>*#`]*={2,}\s*END(?:\s+OF)?\s+FILE\b.*$/i;
+
+const markOf = (l: string): Pick<CodeFile, 'action' | 'path'> | null => {
+  const m = BEGIN_SHORT.exec(l) ?? BEGIN.exec(l);
+  return m ? { action: m[1]?.toLowerCase() === 'change' ? 'change' : 'new', path: (m[2] ?? '').trim().replace(/^[`"]|[`"]$/g, '') } : null;
+};
 
 interface Reading {
   files: CodeFile[];
@@ -68,7 +75,7 @@ const closed = (r: Reading): CodeFile[] => {
 /** The JSON about the change. It belongs before the files; an agent sometimes puts it after them. */
 function headOf(reply: string): unknown {
   const all = reply.split('\n');
-  const first = all.findIndex((l) => BEGIN.test(l));
+  const first = all.findIndex((l) => markOf(l) !== null);
   if (first < 0) return readJson(reply);
   return readJson(all.slice(0, first).join('\n')) ?? readJson(all.slice(all.findLastIndex((l) => END.test(l)) + 1).join('\n'));
 }
@@ -77,8 +84,8 @@ function headOf(reply: string): unknown {
 export function readFilesOf(reply: string): { files: CodeFile[]; cut: string | null } {
   const end = reply.split(/\r?\n/).reduce<Reading>((r, l) => {
     if (r.open && END.test(l)) return { files: closed(r), open: null };
-    const m = BEGIN.exec(l);
-    if (m) return { files: closed(r), open: { action: m[1]?.toLowerCase() === 'change' ? 'change' : 'new', path: (m[2] ?? '').trim().replace(/^[`"]|[`"]$/g, ''), lines: [] } };
+    const mark = markOf(l);
+    if (mark) return { files: closed(r), open: { ...mark, lines: [] } };
     return r.open ? { ...r, open: { ...r.open, lines: [...r.open.lines, l] } } : r;
   }, { files: [], open: null });
   return { files: end.files, cut: end.open?.path ?? null };
