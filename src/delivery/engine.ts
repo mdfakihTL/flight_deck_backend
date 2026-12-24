@@ -18,6 +18,7 @@ import { metered, type Meter } from './meter.js';
 import { blockerFor, costOf, floorSettings, spendNow, type Blocker } from './money.js';
 import { placeOf, reachable, type CodePlaces } from './repository.js';
 import { agentName, agentSays, controlSays } from './say.js';
+import { followersOf, lockProjects, waitsFor } from './sameProject.js';
 import { runnersFor } from './tools/runners.js';
 import { createToolbox, type Toolbox } from './tools/toolbox.js';
 import { withTools } from './tools/withTools.js';
@@ -125,11 +126,20 @@ export function createEngine(d: EngineDeps): Engine {
 
   const announce = (id: string): void => listeners.forEach((fn) => fn(id));
 
-  /** Why nothing may start now: the day's limit, an agent on pause, or money. */
+  /** Why nothing may start now: another request comes first, the day's limit, an agent on pause, or money. */
   async function blocked(r: RequestRow, job: Job): Promise<Blocker | null> {
+    const turn = await waitsFor(db, r, job.name);
+    if (turn) return { kind: 'turn', reason: turn };
     const cap = capReached(await runsToday(db, r));
     if (cap) return { kind: 'budget', reason: cap };
     return blockerFor(await floorSettings(db), await spendNow(db, [r.id]), r, job.agent);
+  }
+
+  /** The request says why it stands still, once. */
+  async function stands(q: Queryable, seen: RequestRow, stop: Blocker): Promise<void> {
+    if (stop.kind === 'paused' || seen.last_error === stop.reason) return;
+    await patchRequest(q, seen.id, { last_error: stop.reason });
+    await controlSays(q, seen, 'HOLD', 'people', stop.reason, stop.kind === 'turn' ? { kind: 'waits_turn' } : { kind: 'budget_hold', feed: { tone: 'warn', text: `${seen.id} waits: ${stop.reason}` } });
   }
 
   /** One agent job on one request, from claim to committed result. True when there may be more to do. */
@@ -140,10 +150,7 @@ export function createEngine(d: EngineDeps): Engine {
     if (!due || openQuestions(await listQuestions(db, id)).length > 0) return false;
     const stop = await blocked(seen, due);
     if (stop) {
-      if (stop.kind === 'budget' && seen.last_error !== stop.reason) {
-        await patchRequest(db, id, { last_error: stop.reason });
-        await controlSays(db, seen, 'HOLD', 'people', stop.reason, { kind: 'budget_hold', feed: { tone: 'warn', text: `${id} waits: ${stop.reason}` } });
-      }
+      await stands(db, seen, stop);
       return false;
     }
     const token = randomUUID();
@@ -178,6 +185,16 @@ export function createEngine(d: EngineDeps): Engine {
     if (!job) {
       await patchRequest(tx, seen.id, { busy_since: null, busy_token: null });
       return null;
+    }
+    if (got.stage === 'branch') {
+      // Two requests about one project that look at the same time must not both begin.
+      await lockProjects(tx);
+      const turn = await waitsFor(tx, got, job.name);
+      if (turn) {
+        await patchRequest(tx, seen.id, { busy_since: null, busy_token: null, last_error: turn });
+        await stands(tx, seen, { kind: 'turn', reason: turn });
+        return null;
+      }
     }
     if (attempts === 0) await agentSays(tx, got, job.agent, 'WORKING', job.starts, { kind: 'started', data: { job: job.name } });
     return { r: { ...got, attempts }, job };
@@ -259,7 +276,9 @@ export function createEngine(d: EngineDeps): Engine {
       void runJob(id, chat)
         .then(async (more) => {
           announce(id);
-          if (more) await again(id);
+          if (!more) return;
+          await again(id);
+          for (const f of await followersOf(db, id)) waiting.add(f);
         })
         .catch((err: unknown) => log.error({ err, request: id }, 'delivery runner failed'))
         .finally(() => {
@@ -299,6 +318,7 @@ export function createEngine(d: EngineDeps): Engine {
     const out = await work;
     announce(id);
     kick(id);
+    for (const f of await followersOf(db, id)) kick(f);
     return out;
   };
 

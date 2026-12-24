@@ -6,10 +6,11 @@ import { pickFiles, readBack, selfDiff, writeCode, type CodeFile, type LastVersi
 import { patchRequest, updateStory, type DocRow, type RequestRow, type StoryRow } from '../deliveryRepo.js';
 import { packText, scanChange, scanText, scanWords, writeContextPack, writeSchematic } from '../devops.js';
 import { ask, branchName, enter, fixesOf, isDone, withDone } from '../moves.js';
-import { addNote, insertProject, madeProjects, markMade } from '../projectRepo.js';
-import { CODE_HOME, homePicked, homeQuestion, projectNamed, toProjectName } from '../projects.js';
+import { addNote, insertProject, madeProjects, markMade, type ProjectRow } from '../projectRepo.js';
+import { CODE_HOME, homePicked, homeQuestion, projectNamed, samePicked, toProjectName } from '../projects.js';
 import { isPackageList } from '../repoRules.js';
 import { reachable } from '../repository.js';
+import { lockProjects, projectCalled, sharedProject, waitsFor } from '../sameProject.js';
 import { agentSays, FREE, plural } from '../say.js';
 import { BLIND, codeText } from '../tester.js';
 import { bullets } from '../words.js';
@@ -22,6 +23,13 @@ const specOf = (docs: readonly DocRow[]): string => newest(docs, 'spec')?.body ?
 
 // ------------------------------------------------------------------ branch: where the code lives
 
+/** It is about a project another request started: the same repository, and nobody is asked again. */
+const joins = (project: ProjectRow, by: string | null): Apply => async (tx, now) => {
+  await patchRequest(tx, now.id, { ...FREE, project_id: project.id });
+  await addNote(tx, project.id, now.id, 'chosen', `${now.id} is about this project too.`);
+  await agentSays(tx, now, 'devops', 'NOTE', `This is part of the project “${project.name}”${by ? `, like ${by}` : ''}. Its code goes into the same repository.`, { kind: 'same_project', to: 'people' });
+};
+
 /** A new project: a person says where its code lives, and then its private repository is made there. */
 async function home(i: JobInput): Promise<Apply> {
   const { request: r, got, project } = i;
@@ -32,10 +40,17 @@ async function home(i: JobInput): Promise<Apply> {
   }
   if (project === null && research?.new_project) {
     const name = toProjectName(research.new_project_name, r.title);
-    const answer = got.questions.find((q) => q.decision === CODE_HOME && q.answered_at !== null);
+    const answer = got.questions.filter((q) => q.decision === CODE_HOME && q.answered_at !== null).at(-1);
     const picked = homePicked(answer?.answer?.selected[0]);
-    if (!picked) return (tx, now) => ask(tx, now, homeQuestion(name, reachable(i.homes)));
+    const same = samePicked(answer?.answer?.selected[0]);
     return async (tx, now) => {
+      // Another request about it may be at the same point: what counts is how things are now.
+      await lockProjects(tx);
+      const { sure, maybe } = await sharedProject(tx, now);
+      if (sure) return joins(sure.project, sure.by)(tx, now);
+      const there = same ? await projectCalled(tx, same) : null;
+      if (there) return joins(there, there.first_request)(tx, now);
+      if (!picked) return (await waitsFor(tx, now, 'home')) ? patchRequest(tx, now.id, FREE) : ask(tx, now, homeQuestion(name, reachable(i.homes), maybe));
       const by = answer?.answered_by ?? 'the tech lead';
       const p = await insertProject(tx, { name, about: now.analysis?.summary ?? research.problem, home: picked, requestId: now.id, chosenBy: by });
       await addNote(tx, p.id, now.id, 'chosen', `${by} chose ${HOME_NAME[picked]} for its code.`);
@@ -46,7 +61,7 @@ async function home(i: JobInput): Promise<Apply> {
   if (!project || !account) return async (tx, now) => patchRequest(tx, now.id, { ...FREE, facts: withDone(now, 'home') });
   const made = await account.make({ name: project.name, about: project.about || project.name, mark: `FlightDeck ${project.first_request ?? r.id} ${project.tag}` });
   return async (tx, now) => {
-    await markMade(tx, project.id, made, 'the AWS DevOps agent');
+    if (!(await markMade(tx, project.id, made, 'the AWS DevOps agent'))) return void (await patchRequest(tx, now.id, { ...FREE, facts: withDone(now, 'home') }));
     await addNote(tx, project.id, now.id, 'made', `The private repository ${made.repo} was made on ${HOME_NAME[project.home]}. Work starts from ${made.baseBranch}.`);
     await patchRequest(tx, now.id, { ...FREE, facts: withDone(now, 'home') });
     await agentSays(tx, now, 'devops', 'DONE', `Made the private repository for “${project.name}” on ${HOME_NAME[project.home]}: ${made.url}`, { kind: 'repository_made', tellJira: true, feed: { tone: 'agent', text: `A private repository for “${project.name}” is ready.` } });

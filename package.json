@@ -25,6 +25,7 @@
     "agents:check": "node scripts/openwebui-sync.mjs --check",
     "looks:sync": "tsx scripts/looks-sync.ts",
     "looks:push": "tsx src/cli/looksPush.ts",
+    "project:move": "tsx src/cli/moveRequests.ts",
     "jira:setup": "tsx src/cli/jiraSetup.ts",
     "smoke": "tsx src/cli/check.ts smoke",
     "load": "tsx src/cli/check.ts load"

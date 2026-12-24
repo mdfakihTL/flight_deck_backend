@@ -10,6 +10,9 @@ import { findProject, knownProjects, listNotes, type ProjectNote, type ProjectRo
 
 /** Marks the question about the home among the ordinary ones. */
 export const CODE_HOME = 'code_home';
+/** The answer that it is no new project after all, and which one it is. */
+const sameAs = (name: string): string => `The same project: “${name}”`;
+export const samePicked = (label: string | undefined): string | null => /^The same project: “(.+)”$/.exec(label ?? '')?.[1] ?? null;
 
 /** Which homes this server can reach. */
 export type Reachable = Readonly<Record<HomeId, boolean>>;
@@ -27,12 +30,12 @@ const PLAIN: Readonly<Record<HomeId, string>> = {
   aws: 'A private repository in TLE’s own AWS account, in India. Work starts from the branch dev, then uat and master.',
 };
 
-/** Asked by the AWS DevOps agent, before it prepares the first branch of a new project. */
-export function homeQuestion(name: string, reachable: Reachable): NewQuestion {
+/** Asked by the AWS DevOps agent, before it prepares the first branch of a new project. `maybe`: projects that are here and that it may be about. */
+export function homeQuestion(name: string, reachable: Reachable, maybe: readonly string[] = []): NewQuestion {
   return {
-    decision: CODE_HOME, from: 'devops', toRole: 'tech_lead', options: HOMES.map((h) => HOME_NAME[h]),
-    question: `This is a new project, “${name}”. Where should its code live?`,
-    why: `I make a private repository there now, and every agent works from it. ${HOMES.map((h) => `${HOME_NAME[h]}: ${PLAIN[h]}${reachable[h] ? '' : ' Not connected to FlightDeck yet: your choice is kept, and the code stays in FlightDeck until it is.'}`).join(' ')}`,
+    decision: CODE_HOME, from: 'devops', toRole: 'tech_lead', options: [...maybe.map(sameAs), ...HOMES.map((h) => HOME_NAME[h])],
+    question: maybe.length ? `This asks for a new project, “${name}”, and ${maybe.map((m) => `“${m}”`).join(' and ')} ${maybe.length > 1 ? 'are' : 'is'} here already. Is it the same one? If it is a new one: where should its code live?` : `This is a new project, “${name}”. Where should its code live?`,
+    why: `${maybe.length ? 'The same project: its code goes into the repository that is there. A new one: ' : ''}I make a private repository there now, and every agent works from it. ${HOMES.map((h) => `${HOME_NAME[h]}: ${PLAIN[h]}${reachable[h] ? '' : ' Not connected to FlightDeck yet: your choice is kept, and the code stays in FlightDeck until it is.'}`).join(' ')}`,
   };
 }
 export const homePicked = (label: string | undefined): HomeId | null => HOMES.find((h) => HOME_NAME[h] === label) ?? null;

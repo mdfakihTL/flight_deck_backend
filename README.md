@@ -336,6 +336,7 @@ address. `TRUST_PROXY_HOPS` is only the fallback when the header is missing. Che
 | `npm run jira:setup` | Checks the Jira token, makes the project if it is not there, and checks its item types. |
 | `npm run looks:sync -- <app> <folder>` | Takes how an application looks from a checkout of its frontend, for mockups ([docs/looks.md](docs/looks.md)). |
 | `npm run looks:push -- <app>` | Saves that look in the database of `DATABASE_URL`, where the live server reads it. Changes one row, never the tables. |
+| `npm run project:move -- <project> <REQ-…>` | Puts requests that got a repository of their own into the project they belong to ([docs/code-homes.md](docs/code-homes.md)). They start again at the branch step. |
 | `npm run smoke` / `npm run load` | Is FlightDeck up and closed to strangers; how fast it answers ten people ([docs/testing.md](docs/testing.md)). |
 | `npm run user:password -- <username>` | Gives one account a new random password, signs it out everywhere, and updates `credentials.local.json`. Use it when someone forgets a password they changed themselves; the file does not know passwords people picked in the app. |
 | `npm run db:migrate` | Applies new SQL files in `migrations/`. The server also does this when it starts. |

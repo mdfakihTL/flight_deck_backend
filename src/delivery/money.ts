@@ -99,8 +99,8 @@ const total = (days: readonly number[] | undefined): number => (days ?? []).redu
 export const deptOf = (r: Pick<RequestRow, 'dept'>): Dept => DEPTS.find((d) => d === r.dept) ?? 'tech';
 
 export interface Blocker {
-  /** paused: its jobs wait quietly. budget: the request says why it stands still. */
-  kind: 'paused' | 'budget';
+  /** paused: its jobs wait quietly. budget and turn: the request says why it stands still. */
+  kind: 'paused' | 'budget' | 'turn';
   reason: string;
 }
 

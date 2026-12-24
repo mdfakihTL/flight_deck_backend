@@ -8,6 +8,7 @@ its code should live, makes the repository there, pushes approved code to it, an
 1. **The Requirements agent sees that it is a new project** and gives it a short name, for example `visitor-log`.
 2. **After H2**, before the first branch, the AWS DevOps agent asks the tech lead: *GitHub or in-house AWS (CodeCommit)?*
    It can be answered in the app or in Jira. The choice is written down as a project (`delivery_projects`).
+   If a project it may be about is here already, the first choice is *The same project: “visitor-log”*.
 3. **The private repository is made** there at once. If that place is not connected, the choice is kept and the code stays in
    FlightDeck.
 4. **The story branch** is made, for example `feature/req-1001-visitor-log`, with the spec pack in `.pipeline/`. The hidden
@@ -17,6 +18,34 @@ its code should live, makes the repository there, pushes approved code to it, an
    the team’s it never merges: the pull request stays a draft, and the developer says when it is merged.
 7. **Every agent reads the project’s record before its next job**: where the code is, and what was pushed when. A later
    request about the same project works in the same repository.
+
+## One project, one repository
+
+One message often asks for several things about the same new project. Each becomes a request of its own, and they share
+the project:
+
+- **The question is asked once**, on the first request that gets there. The others say “Waits for the answer on REQ-…”.
+- **They are built one after the other.** The next one gets its branch when the one before is merged at H4, stopped or
+  closed, so it starts from that code. Until then it says “Waits for REQ-…, which is being built in the same project”.
+  Nobody has to press anything: it goes on by itself.
+- A bug, or a request with the priority *urgent*, does not wait. One that is on hold and has no branch yet lets the others
+  pass. If the one that is being built is on hold or stuck, the others wait: resume it or stop it.
+- **When the names differ** (the agents called one `desk-flow` and the other `desk-booking`), the tech lead is asked whether
+  it is the same project.
+
+### Move requests that got repositories of their own
+
+Before 24 December 2026 each request of such a message got its own repository. This puts them together:
+
+```
+npm run project:move -- desk-flow REQ-1003 REQ-1004
+```
+
+It works in the database of `DATABASE_URL`, so check which one that is. It moves requests between the branch step and
+their review (H4), all of them or none, and only if nothing of them is merged yet. They start again at the branch step in the repository of `desk-flow`. What was
+approved at H1 and H2 stays, and a request on hold stays on hold until somebody presses Resume; **code that agents wrote for them elsewhere is not taken along and is written again**. It names the
+repositories that no request needs any more. FlightDeck never deletes a repository: look into them, then delete them
+yourself.
 
 | | GitHub | In-house AWS (CodeCommit) |
 |---|---|---|

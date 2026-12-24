@@ -79,8 +79,10 @@ export async function changeProject(db: Queryable, id: string, name: string, hom
   return rows.length > 0;
 }
 
-export async function markMade(db: Queryable, id: string, made: MadeRepository, by: string): Promise<void> {
-  await db.query('UPDATE delivery_projects SET repo = $2, url = $3, base_branch = $4, made_by = $5, made_at = now() WHERE id = $1 AND repo IS NULL', [id, made.repo, made.url, made.baseBranch, by.slice(0, 120)]);
+/** False when it was made and written down already, by another request about the same project. */
+export async function markMade(db: Queryable, id: string, made: MadeRepository, by: string): Promise<boolean> {
+  const { rows } = await db.query('UPDATE delivery_projects SET repo = $2, url = $3, base_branch = $4, made_by = $5, made_at = now() WHERE id = $1 AND repo IS NULL RETURNING id', [id, made.repo, made.url, made.baseBranch, by.slice(0, 120)]);
+  return rows.length > 0;
 }
 
 export async function markInGraph(db: Queryable, id: string, inGraph: boolean): Promise<void> {
