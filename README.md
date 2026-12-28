@@ -66,7 +66,7 @@ To make a signed-in call, send `Authorization: Bearer <token>` with the token fr
 | `GET /api/floor` | every seat | Everything the screens show at once: the requests this person may see, the crew with its numbers, budgets, activity, the black box (seats that may read it), and what is connected. |
 | `GET /api/floor/requests/:id` | asker, or sees all | One request with its whole case file. `live` says what this person may do beyond the open gate. |
 | `POST /api/floor/requests` | can raise | `{ text, channel?, priority?, projects?, dept?, key? }`. Intake starts at once. The same `key` raises one request. |
-| `POST /api/floor/requests/:id/pick` | asker | `{ ids[] }`. H0: the needs to take up; each further one gets a request of its own. An empty list takes up nothing. |
+| `POST /api/floor/requests/:id/pick` | asker | `{ ids[], together? }`. H0: the needs to take up; each further one gets a request of its own, or with `together` all of them stay in this one. An empty list takes up nothing. |
 | `POST /api/floor/requests/:id/gate` | whoever signs that gate | `{ choice, note?, gate, since }`. H1, H2, H4, H5, H6. `since` is `stepStartedAt` as the person saw it: `409 stale` when the gate opened again. `403 own_work` for one's own work. |
 | `POST /api/floor/requests/:id/build` `confirm` `build-myself` `pushed` | developer, tech lead | `/agent build`, `/confirm`, or building it by hand. |
 | `POST /api/floor/requests/:id/answer` | the role that was asked | `{ text, askedAt }`. |

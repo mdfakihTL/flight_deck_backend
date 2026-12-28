@@ -16,7 +16,12 @@ const newApp = (name = 'desk-flow') => ({
   brd: brd({ kind: 'change', fence: { new_table: true, new_column: false, new_repository: true, new_project: true, why: 'It is a new application.' } }),
 });
 const NEEDS = ['Book a desk on a floor plan', 'Book the same desk every week', 'Show how full the office is'];
-const answer = async (id: string, text: string) => k.ok('farah', id, 'answer', { text, askedAt: (await k.see('rohan', id)).question?.askedAt ?? 0 });
+const say = async (id: string, text: string) => k.ok('farah', id, 'answer', { text, askedAt: (await k.see('rohan', id)).question?.askedAt ?? 0 });
+/** Where a new project runs is asked right after its home. That question has its own tests, in runsOn. */
+const answer = async (id: string, text: string) => {
+  const r = await say(id, text);
+  return r.question?.text.startsWith('Where will') ? say(id, 'Vercel') : r;
+};
 /** What the server does every minute: whoever may go on, goes on. */
 const minute = async () => {
   await k.app.delivery.resumeWaiting();

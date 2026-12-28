@@ -15,6 +15,7 @@ import { jobFor } from './jobs/index.js';
 import type { Job } from './jobs/job.js';
 import type { Look } from './looks.js';
 import { metered, type Meter } from './meter.js';
+import type { PackageIndex } from './npm.js';
 import { blockerFor, costOf, floorSettings, spendNow, type Blocker } from './money.js';
 import { placeOf, reachable, type CodePlaces } from './repository.js';
 import { agentName, agentSays, controlSays } from './say.js';
@@ -44,6 +45,8 @@ export interface EngineDeps {
   homes?: CodeHomes;
   /** How TLE's applications look, for mockups. Unset: they are plain sketches. */
   looks?: () => Promise<readonly Look[]>;
+  /** Where new packages are looked up. Unset: FlightDeck adds none. */
+  packages?: PackageIndex;
   log: Log;
   maxParallel?: number;
   /** Wait before an agent tries again, times the number of failures. */
@@ -52,7 +55,7 @@ export interface EngineDeps {
 
 export interface Engine {
   raise: (who: Actor, given: act.GivenRaise) => Promise<{ request: RequestRow; created: boolean }>;
-  pick: (id: string, who: Actor, ids: readonly string[]) => Promise<void>;
+  pick: (id: string, who: Actor, ids: readonly string[], together?: boolean) => Promise<void>;
   decide: (id: string, who: Actor, given: act.GivenDecision) => Promise<void>;
   answer: (id: string, who: Actor, text: string, since?: Date) => Promise<void>;
   askBuild: (id: string, who: Actor) => Promise<void>;
@@ -238,7 +241,7 @@ export function createEngine(d: EngineDeps): Engine {
         boxes.set(agent, box);
         return withTools(plain, box, READS_CODE.has(agent) ? undefined : noCode);
       });
-      const apply = await job.run({ db, chat: meter.chat, request: r, got, host, project, homes: places.homes, looks: d.looks ?? (async () => []), opened: () => [...opened.values()], lay: (files) => { laid = files; } });
+      const apply = await job.run({ db, chat: meter.chat, request: r, got, host, project, homes: places.homes, looks: d.looks ?? (async () => []), ...(d.packages ? { packages: d.packages } : {}), opened: () => [...opened.values()], lay: (files) => { laid = files; } });
       const used = await db.transaction(async (tx) => {
         const now = await findRequest(tx, r.id, true);
         const kept = mine(now) && (await apply(tx, now)) !== false;
@@ -328,8 +331,8 @@ export function createEngine(d: EngineDeps): Engine {
       if (out.created) await after(out.request.id, Promise.resolve());
       return out;
     },
-    pick: async (id, who, ids) => {
-      const made = await after(id, act.pick(db, id, who, ids));
+    pick: async (id, who, ids, together) => {
+      const made = await after(id, act.pick(db, id, who, ids, together));
       for (const m of made) await after(m, Promise.resolve());
     },
     decide: (id, who, given) => after(id, act.decide(db, id, who, given)),

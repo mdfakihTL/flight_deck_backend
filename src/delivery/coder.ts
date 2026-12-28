@@ -4,6 +4,7 @@ import { askChecked, askJson, dataBlock, fence, joinPrompt, readJson, type Asked
 import type { StoryRow } from './deliveryRepo.js';
 import { modelOf } from './deliveryRules.js';
 import { holdsSecret, isForPeople, isPackageList, isTestFile, packageListProblem } from './repoRules.js';
+import { importsOf } from './imports.js';
 import { SECURITY_LIST, sharedBlocks, type Shared } from './shared.js';
 import { line, lines } from './words.js';
 
@@ -100,6 +101,8 @@ export interface RepoView {
   read: readonly CodeFile[];
   /** A new project with no package list yet: then this story may bring one. */
   fresh?: boolean;
+  /** FlightDeck itself puts the packages an agent names into package.json. */
+  adds?: boolean;
 }
 
 const IN_THE_CODE = 'it holds something that looks like a password or a key. Read it from a setting, with no value to fall back on: without it the program must not start';
@@ -108,6 +111,15 @@ const IN_A_TEST = 'it holds something with the shape of a real key, or a databas
 /** The tests a story has: those of this change, and those of its merged rounds that this change does not replace. */
 const testsOf = (files: readonly CodeFile[], merged: readonly CodeFile[]): CodeFile[] => [...files, ...merged.filter((m) => !files.some((f) => f.path === m.path))].filter((f) => isTestFile(f.path));
 
+const NAMED = /\b(?:it|test)(?:\.\w+)*\(\s*(['"`])((?:\\.|(?!\1)[^\\\n])+)\1|\bdef (test_\w+)|\bfunction (test\w+)/g;
+/** The names of the tests in these files, as they stand there. */
+export const testNames = (files: readonly CodeFile[]): string[] => [...new Set(files.flatMap((f) => [...f.content.matchAll(NAMED)].map((m) => m[2] ?? m[3] ?? m[4] ?? '')))].filter(Boolean);
+/** Somebody may have renamed a test since, and an agent likes to add a full stop: words count, signs do not. */
+const inPlain = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const hasTest = (tests: readonly CodeFile[], name: string): boolean => tests.some((t) => t.content.includes(name)) || (inPlain(name) !== '' && testNames(tests).some((n) => inPlain(n) === inPlain(name)));
+const MAX_NAMES = 2_000;
+const namesText = (files: readonly CodeFile[]): string => testNames(files).map((n) => `“${n}”`).join(', ').slice(0, MAX_NAMES);
+
 /** `kept`: files of the last version that stay as they are. They were checked then. `merged`: the story's tests that are in the repository already. */
 export function codeProblems(c: CodeChange, story: Pick<StoryRow, 'detail'>, repo: RepoView | null, kept: readonly CodeFile[] = [], merged: readonly CodeFile[] = []): string[] {
   const files = c.files.filter((f) => !kept.includes(f));
@@ -115,6 +127,7 @@ export function codeProblems(c: CodeChange, story: Pick<StoryRow, 'detail'>, rep
   const total = files.reduce((n, f) => n + f.content.length, 0);
   const tests = testsOf(c.files, merged);
   const criteria = story.detail.acceptance ?? [];
+  const lost = c.covers.filter((x) => tests.length > 0 && !hasTest(tests, x.test));
   if (files.length === 0) return ['There were no files. Write each as === FILE new path/to/file === , the whole file, then === END FILE ==='];
   return [
     ...(files.length > MAX_FILES ? [`${files.length} files is too many for one story: at most ${MAX_FILES}`] : []),
@@ -131,7 +144,7 @@ export function codeProblems(c: CodeChange, story: Pick<StoryRow, 'detail'>, rep
     ...files.filter((f) => /[‹›]/.test(f.content)).map((f) => `${f.path}: it uses ‹ › where code needs < >`),
     ...(tests.length === 0 ? ['There is no unit test file'] : []),
     ...criteria.map((_, i) => i + 1).filter((n) => !c.covers.some((x) => x.criterion === n)).map((n) => `covers: criterion ${n} has no unit test`),
-    ...c.covers.filter((x) => tests.length > 0 && !tests.some((t) => t.content.includes(x.test))).map((x) => `covers: no test file has a test named “${x.test.slice(0, 80)}”. Copy the name exactly`),
+    ...(lost.length ? [...lost.map((x) => `covers: no test file has a test named “${x.test.slice(0, 80)}”. Copy the name exactly`), `covers: these tests are there, name one of them for the criterion it shows, or write the test: ${namesText(tests)}`] : []),
     ...(repo ? repoProblems(files, repo) : files.filter((f) => f.action === 'change').map((f) => `${f.path}: no repository is connected, so nothing can be changed. Write it as new`)),
   ];
 }
@@ -155,8 +168,13 @@ export function onTop(v: CodeChange, last: LastVersion, drop: readonly string[],
   const kept = last.files.filter((f) => !(f.action === 'new' && drop.includes(f.path)) && !sent.some((s) => s.path === f.path));
   const files = [...kept, ...sent];
   const tests = testsOf(files, merged);
-  const covers = [...v.covers, ...last.covers.filter((c) => !v.covers.some((x) => x.criterion === c.criterion) && tests.some((t) => t.content.includes(c.test)))];
-  const packages = [...last.packages.filter((p) => !v.packages.some((x) => x.name === p.name)), ...v.packages];
+  // A name that is nowhere does not push out one that holds.
+  const stands = last.covers.filter((c) => hasTest(tests, c.test));
+  const said = v.covers.filter((x) => hasTest(tests, x.test) || !stands.some((c) => c.criterion === x.criterion));
+  const covers = [...said, ...stands.filter((c) => !said.some((x) => x.criterion === c.criterion))];
+  // One that the code used and does not use any more goes too.
+  const usedIn = (all: readonly CodeFile[], name: string): boolean => all.some((f) => importsOf(f).some((x) => x.name === name));
+  const packages = [...last.packages.filter((p) => !v.packages.some((x) => x.name === p.name) && (usedIn(files, p.name) || !usedIn(last.files, p.name))), ...v.packages];
   return { value: { ...v, files, covers, packages }, kept };
 }
 
@@ -226,9 +244,10 @@ export function writeCode(chat: OpenWebUIClient, i: CodeInputs): Promise<Asked<C
     `REAL RUN. Job: write the code and the unit tests for this story${i.feedback ? ' again, and fix what the feedback says' : ''}.`,
     `${FORM(head)}\nUse "change" in place of "new" for a file you were given and replace. At most ${MAX_FILES} files and ${mostPackages(i.repo)} new packages.`,
     again ? 'Send only the files you change or add, each of them whole. Every other file of your last version stays as it is, with its tests.' : '',
-    merged.length ? `What you wrote for this story before is merged: it is in the repository now. Send only the files you change or add, each of them whole. Its unit tests still count under the names they have there (${merged.map((f) => f.path).join(', ').slice(0, 600)}).` : '',
+    merged.length ? `What you wrote for this story before is merged: it is in the repository now. Send only the files you change or add, each of them whole. Its unit tests still count under the names they have there now (in ${merged.map((f) => f.path).join(', ').slice(0, 600)}): ${namesText(merged)}. In "covers" copy the names from this list, not from the story.` : '',
     i.repo ? 'What is in <projects> about the repository is so now. Read more of it with your tools when you need to: never guess what is in a file.' : '',
     i.repo?.fresh ? 'This is a new project and its repository is nearly empty: this story lays the first stones. Write only the folders and settings files the architecture names and this story needs. You may write the package list (package.json or composer.json) with exact versions and no install scripts; lock files, containers and pipelines are for people: name them in "notes".' : '',
+    i.repo?.adds ? 'Name in "packages" every package your code needs that package.json does not list, by its exact npm name. Once a person approves, FlightDeck adds it in its newest version, so write for that one. What package.json lists keeps the version it has there.' : '',
     i.repo ? '' : 'No repository is connected, so you have not seen the project’s code. Follow <memory> and <documents> for its language, folders and conventions, and keep every file new. Use what such a project surely has (its users, learners, base tables, route files) and never write those again: name in "notes" the lines a person adds there. Say in "notes" what you had to assume: every table, column, role, address and helper you named without having seen it.',
     SECURITY_LIST,
     fence('documents', storyBlock(i.story), 8_000),

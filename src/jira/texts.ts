@@ -1,6 +1,7 @@
 import type { DocRow, EventRow, QuestionRow, RequestRow, StoryRow } from '../delivery/deliveryRepo.js';
 import { AGENT_NAME, infoOf, gateStage, rolesWith, type DocKind, type GateId } from '../delivery/deliveryRules.js';
-import { seriousNow } from '../delivery/facts.js';
+import { packagesNow, seriousNow } from '../delivery/facts.js';
+import { packagesText } from '../delivery/packageList.js';
 import { plural } from '../delivery/say.js';
 import type { Analysis } from '../delivery/specs.js';
 import { isOpenGate, isPast, openGate, readbackNow, signedSince } from './gates.js';
@@ -71,7 +72,7 @@ const GATE_NAME: Readonly<Record<GateId, string>> = { H0: 'Pick what to take up'
 export const gateTitle = (r: Pick<RequestRow, 'id'>, gate: GateId): string => `${r.id}: ${gate} · ${GATE_NAME[gate]}`;
 
 const ASKS: Readonly<Record<GateId, string>> = {
-  H0: 'Intake read the message and found the needs below. Pick the ones to take up: each becomes a request with its own case file.',
+  H0: 'Intake read the message and found the needs below. Pick the ones to take up: each becomes a request with its own case file, or they stay together in this one.',
   H1: 'The Requirements agent researched this request. A product owner decides whether it is opened.',
   H2: 'The BRD, the tech spec, the test plan and the mockup are written. A product owner and a tech lead both approve them; then the build is prepared.',
   H3: 'The spec pack is ready. A developer hands the work to the Coding agent, or builds it by hand.',
@@ -80,7 +81,7 @@ const ASKS: Readonly<Record<GateId, string>> = {
   H6: 'It is accepted. A developer and a manager agree that it goes to production.',
 };
 const HOW: Readonly<Record<GateId, readonly string[]>> = {
-  H0: ['Comment `/pick` and the numbers, eg `/pick 1 3`. `/pick none` takes up nothing.', 'Or move this item to Done: the ticked ones are taken up.'],
+  H0: ['Comment `/pick` and the numbers, eg `/pick 1 3`: each becomes a request of its own. `/pick 1 3 together` keeps them in this one. `/pick none` takes up nothing.', 'Or move this item to Done: the ticked ones are taken up.'],
   H1: ['To open it: move this item to Done, or comment `/approve`.', 'To close it: comment `/close` and the reason.', 'It was asked for before: comment `/merge` and that request, eg `/merge REQ-1001`.'],
   H2: ['To approve: move this item to Done, or comment `/approve`. It stays open until both have signed.', 'To ask for changes: comment `/changes` and say what should be different. The next version comes to this item.', 'Editing the text here does not change the documents.'],
   H3: ['For the Coding agent: comment `/build`. It says here what it will change; then the same person comments `/confirm`.', 'To build it yourself: comment `/mine`. Comment `/pushed` when your work is on the branch.', 'Moving this item does not choose for you.'],
@@ -92,7 +93,7 @@ const HOW: Readonly<Record<GateId, readonly string[]>> = {
 /** At the review, while the security reading warns, a yes needs its reason: then moving the item is not enough. */
 const howTo = (r: RequestRow, gate: GateId, docs: GateDocs): readonly string[] => {
   const n = gate === 'H4' ? seriousNow(r, docs.of('scan_summary')?.preview).length : 0;
-  return n === 0 ? HOW[gate] : [`**The security reading has ${plural(n, 'serious finding')}.** To approve and merge it all the same, comment \`/approve\` and the reason. Moving this item to Done does not count here.`, ...HOW[gate].slice(1)];
+  return n === 0 ? HOW[gate] : [`**This change has ${plural(n, 'serious finding')}.** To approve and merge it all the same, comment \`/approve\` and the reason. Moving this item to Done does not count here.`, ...HOW[gate].slice(1)];
 };
 
 const TAG = { exists: 'exists already', partly: 'exists in part', requested: 'asked for already', new: 'new' } as const;
@@ -130,6 +131,7 @@ export function gateText(r: RequestRow, gate: GateId, docs: GateDocs, events: re
     plan && `## What the Coding agent will do\n\n${plan.text}\n\nIs that right? The person who wrote \`/build\` comments \`/confirm\`.`,
     gate === 'H3' && r.branch && `**Branch:** \`${r.branch}\``,
     gate === 'H4' && (r.pull_url ? `**Pull request:** ${r.pull_url}` : 'No repository is connected, so the code is read in FlightDeck.'),
+    gate === 'H4' && packagesNow(r).length > 0 && `## New packages\n\n${packagesText(packagesNow(r))}`,
     docs.files.length > 0 && `**Attached:** ${docs.files.join(', ')}. ${docs.files.some((f) => f.endsWith('.html')) ? 'Download the mockup and open it in a browser.' : ''}`.trim(),
     openIn(url),
     gate === 'H0' && `## The needs\n\n${needs(r)}`,

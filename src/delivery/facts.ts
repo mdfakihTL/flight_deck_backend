@@ -1,5 +1,6 @@
 import type { BugReport } from './bugs.js';
 import type { ContextPack } from './devops.js';
+import type { NewPackage } from './packageList.js';
 import type { Research } from './research.js';
 import type { Readiness, TechSpec } from './specs.js';
 
@@ -33,6 +34,8 @@ export interface Facts {
   unread?: string[];
   /** What the last security reading found that has to be fixed, or approved with a reason. */
   serious?: Serious[];
+  /** The packages the change brings, as the reviewer sees them. Set once FlightDeck looked. */
+  packages?: NewPackage[];
   /** The branch moved after the review: it is read again as it is now, and reviewed again. */
   reread?: boolean;
   /** The base commit before the merge: where a roll back goes. */
@@ -46,3 +49,6 @@ const countedIn = (reading: string): Serious[] => {
 };
 /** The serious findings of the change that waits for its review. Empty at every other step. `reading`: the short text of its scan summary. */
 export const seriousNow = (r: { stage: string; facts: Facts }, reading = ''): Serious[] => (r.stage === 'h4' ? (r.facts.serious ?? countedIn(reading)) : []);
+
+/** What the approval at H4 adds to package.json. Empty at every other step. */
+export const packagesNow = (r: { stage: string; facts: Facts }): NewPackage[] => (r.stage === 'h4' ? (r.facts.packages ?? []) : []);

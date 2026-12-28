@@ -54,6 +54,33 @@ describe('another round of a story', () => {
     expect(onTop({ ...emptied, covers: [] }, from!, [], [test1]).value.covers).toEqual([]);
   });
 
+  it('finds a test that others renamed: the agent is told the names that are there now', async () => {
+    // What was named at the merge was given another name since, by another request.
+    const now = file('__tests__/schema.test.ts', "test('makes_every_table', () => undefined);\n  test(\"Blocks two bookings at once\", async () => {});\n");
+    const from = { files: [], covers: [{ criterion: 1, test: 'Run the migration up' }, { criterion: 2, test: 'Blocks two bookings at once' }], packages: [] };
+    const two = { ...story('S1'), detail: { acceptance: ['Tables are made', 'Two bookings clash'] } } as StoryRow;
+    const fix = change({ files: [file('src/a.ts', 'export const a = 2;\n', 'change')], covers: [{ criterion: 1, test: 'Run the migration up' }, { criterion: 2, test: 'Blocks two bookings, at once.' }] });
+    const repo = { paths: new Set(['src/a.ts']), read: [file('src/a.ts', 'export const a = 1;\n', 'change')] };
+    const said = codeProblems(onTop(fix, from, [], [now]).value, two, repo, [], [now]);
+    // A full stop more or less is no other test. A name that is nowhere is, and then the answer says which ones there are.
+    expect(said).toEqual([expect.stringContaining('“Run the migration up”'), expect.stringContaining('“makes_every_table”, “Blocks two bookings at once”')]);
+    const right = { ...fix, covers: [{ criterion: 1, test: 'makes_every_table' }, { criterion: 2, test: 'made up' }] };
+    // One that holds is never pushed out by one that is nowhere.
+    const { value } = onTop(right, from, [], [now]);
+    expect(value.covers).toEqual([{ criterion: 1, test: 'makes_every_table' }, { criterion: 2, test: 'Blocks two bookings at once' }]);
+    expect(codeProblems(value, two, repo, [], [now])).toEqual([]);
+    const prompts: string[] = [];
+    const chat = { listModels: async () => [], chat: async (_: string, p: string) => { prompts.push(p); return ''; } } as OpenWebUIClient;
+    await writeCode(chat, { story: two, architecture: null, summary: '', rules: [], feedback: 'Check the signature', last: from, merged: [now], repo, shared: { caseFile: 'REQ-1', memory: null, context: null, past: null, projects: '' } } as unknown as CodeInputs).catch(() => undefined);
+    expect(prompts[0]).toMatch(/names they have there now \(in __tests__\/schema\.test\.ts\): “makes_every_table”, “Blocks two bookings at once”/);
+  });
+
+  it('lets a package go that only the code before it used', () => {
+    const was = { ...last, files: [file('src/a.ts', "import { z } from 'zod';\n"), test1], packages: [...last.packages, { name: 'tailwindcss', why: 'Looks' }] };
+    expect(onTop(change({ files: [file('src/a.ts', 'export const a = 2;\n')] }), was, []).value.packages.map((p) => p.name)).toEqual(['tailwindcss']);
+    expect(onTop(change({ files: [file('src/b.ts', 'x')] }), was, []).value.packages.map((p) => p.name)).toEqual(['zod', 'tailwindcss']);
+  });
+
   it('a version that was replaced before the merge never comes back after it', () => {
     const rows = [
       row(1, 'S1', [file('src/a.ts', 'old'), test1], { status: 'changes_requested', covers: [{ criterion: 1, test: 'an old name' }] }),

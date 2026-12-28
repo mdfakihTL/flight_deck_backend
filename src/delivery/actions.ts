@@ -14,6 +14,7 @@ import { seriousNow } from './facts.js';
 import { FAILING_OPTIONS, IS_LIVE, LIVE_OPTIONS, MERGED, MERGED_OPTIONS, STILL_FAILING } from './jobs/finish.js';
 import { assertOpen, change, close, enter, fixesOf, sendBack, withDone } from './moves.js';
 import { CODE_HOME } from './projects.js';
+import { RUNS_ON } from './runsOn.js';
 import { agentSays, auditPerson, controlSays, cut, FREE, personSays, plural } from './say.js';
 
 /**
@@ -70,8 +71,11 @@ export async function raise(db: Db, who: Actor, g: GivenRaise): Promise<{ reques
 
 // ------------------------------------------------------------------ H0: pick
 
-/** The requester ticks needs. The first new one goes on here; each other one gets a case file of its own. Returns their ids. */
-export async function pick(db: Db, id: string, who: Actor, pickedIds: readonly string[]): Promise<string[]> {
+/** All of them as one request: the message keeps its title, and the list says what was picked. */
+const asOne = (r: RequestRow, all: readonly Candidate[]): Pick<RequestRow, 'source_text' | 'source_version'> => ({ source_text: `Asked for in this one request:\n${all.map((c, n) => `${n + 1}. ${c.text}`).join('\n')}\n\nFrom the message:\n${r.source_text}`, source_version: r.source_version + 1 });
+
+/** The requester ticks needs. The first new one goes on here; each other one gets a case file of its own, unless they stay `together`. Returns the new ids. */
+export async function pick(db: Db, id: string, who: Actor, pickedIds: readonly string[], together = false): Promise<string[]> {
   return change(db, id, async (tx, r) => {
     assertOpen(r);
     if (r.stage !== 'h0') throw new Refused('stale', `There is nothing to pick. This request is at “${labelOf(r.stage)}”.`);
@@ -97,11 +101,16 @@ export async function pick(db: Db, id: string, who: Actor, pickedIds: readonly s
       await close(tx, r, { stage: chosen.length ? 'closed' : 'not_taken', outcome: joined.length ? `Joined ${joined.map((c) => c.joins).join(', ')}` : 'Nothing new to file', text: joined.length ? 'Joined what was asked for already. News about it goes there.' : 'Nothing was taken up.', ...(same ? { duplicateOf: same } : {}) });
       return [];
     }
-    await personSays(tx, r, who, 'DECISION', `Picked: ${file.map((c) => `“${cut(c.text, 90)}”`).join(', ')}.`, { kind: 'signed', tech: `gate: H0\nsignature: ${sig.key}` });
+    const many = file.length > 1;
+    const asOneRequest = together && many;
+    await personSays(tx, r, who, 'DECISION', `Picked${asOneRequest ? ', and kept together in one request' : ''}: ${file.map((c) => `“${cut(c.text, 90)}”`).join(', ')}.`, { kind: 'signed', tech: `gate: H0\nsignature: ${sig.key}` });
     await auditPerson(tx, who, audit);
     const made: string[] = [];
+    if (asOneRequest) {
+      await enter(tx, r, 'research', { touched_by: touched(r, who), ...asOne(r, file) });
+      return made;
+    }
     for (const c of rest) made.push(await split(tx, r, c));
-    const many = file.length > 1;
     await enter(tx, r, 'research', { touched_by: touched(r, who), ...(many || r.candidates.length > 1 ? { title: titleFrom(first.text), source_text: `${first.text}\n\nFrom the message:\n${r.source_text}`, source_version: r.source_version + 1 } : {}) });
     return made;
   });
@@ -154,7 +163,7 @@ async function assertNothingSerious(tx: Queryable, r: RequestRow, who: Actor): P
   const n = seriousNow(r, reading).length;
   if (n === 0) return;
   const how = who.via === 'jira' ? 'comment `/approve` and, after it, a sentence on why it can be merged as it is' : 'say in a sentence why it can be merged as it is';
-  throw new Refused('bad_request', `The security reading has ${plural(n, 'serious finding')} that nobody fixed yet. Send it back to have that fixed, or ${how}.`);
+  throw new Refused('bad_request', `This change has ${plural(n, 'serious finding')} that nobody fixed yet. Send it back to have that fixed, or ${how}.`);
 }
 
 async function decideNow(tx: Queryable, r: RequestRow, who: Actor, g: GivenDecision): Promise<void> {
@@ -304,6 +313,9 @@ function assertAsked(r: RequestRow, who: Actor, role: Role): void {
   throw new Refused('forbidden', `This question was sent to the ${role === 'requester' ? 'person who asked' : role.replace(/_/g, ' ')}.`);
 }
 
+/** The job that asked goes on with these answers. The rest is acted on here. */
+const READ_BY_ITS_JOB: ReadonlySet<string> = new Set([CODE_HOME, RUNS_ON]);
+
 export async function answer(db: Db, id: string, who: Actor, text: string, since?: Date): Promise<void> {
   await change(db, id, async (tx, r) => {
     assertOpen(r);
@@ -320,7 +332,7 @@ export async function answer(db: Db, id: string, who: Actor, text: string, since
     await auditPerson(tx, who, { action: 'Answered an agent question', target: id, result: 'ok', detail: said });
     const now: RequestRow = { ...r, touched_by: touched(r, who) };
     await patchRequest(tx, id, { ...FREE, touched_by: now.touched_by });
-    if (q.decision === null || q.decision === CODE_HOME) return;
+    if (q.decision === null || READ_BY_ITS_JOB.has(q.decision)) return;
     await afterDecision(tx, now, who, q.decision, option ?? '', rest);
   });
 }

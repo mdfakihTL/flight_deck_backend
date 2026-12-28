@@ -6,7 +6,7 @@ Each request is an epic in one Jira project. Under it:
 
 - **One item for each gate that waits for people**, H0 to H6. It says what is decided, who signs, who signed already and
   how to decide, with the documents attached: the write-up at H1; the BRD, tech spec, acceptance criteria, test plan
-  and mockup at H2; the scan summary at H4; the test evidence and the “how to check it” guide at H5; the test evidence at
+  and mockup at H2; the scan summary and the new packages at H4; the test evidence and the “how to check it” guide at H5; the test evidence at
   H6. When the work comes back to a gate, its item opens again with the new version.
 - **One item for each question an agent asks.** The last one, “is it live?”, has the release notes and the rollback point.
 - **The stories**, once H2 is passed, with “blocks” links.
@@ -14,9 +14,9 @@ Each request is an epic in one Jira project. Under it:
 | In Jira a person… | …and in FlightDeck |
 |---|---|
 | makes an item in the project | it becomes a request, with its attachments read. Their text is never changed. |
-| moves a gate’s item to Done, or comments `/approve` | that is their signature. At H0 the ticked needs are taken up. A gate that takes two stays open until both signed, and a comment says who is missing. At H4 with serious security findings only `/approve` and a reason counts, not moving the item. |
+| moves a gate’s item to Done, or comments `/approve` | that is their signature. At H0 the ticked needs are taken up. A gate that takes two stays open until both signed, and a comment says who is missing. At H4 with serious findings only `/approve` and a reason counts, not moving the item. |
 | comments `/changes …` | at H2 the documents are written again, at H4 and H5 it goes back to Build, at H6 it means “not yet” |
-| comments `/pick 1 3` or `/pick none` | at H0: these needs are taken up |
+| comments `/pick 1 3`, `/pick 1 3 together` or `/pick none` | at H0: these needs are taken up, each as a request of its own or all of them in this one |
 | comments `/close …` or `/merge REQ-1001` | at H1: closed with that reason, or merged with that request |
 | comments `/build`, then `/confirm` | at H3: the Coding agent says what it will change, and starts when the same person confirms |
 | comments `/mine`, later `/pushed` | at H3: that developer builds it by hand, and says when it is on the branch |

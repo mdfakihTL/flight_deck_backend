@@ -8,7 +8,12 @@ afterEach(async () => {
   await k.app.close();
 });
 const kinds = (r: { artifacts: { kind: string }[] }): string[] => r.artifacts.map((a) => a.kind);
-const answer = async (who: 'asha' | 'rohan' | 'kabir' | 'farah', id: string, text: string) => k.ok(who, id, 'answer', { text, askedAt: (await k.see('rohan', id)).question?.askedAt ?? 0 });
+const say = async (who: 'asha' | 'rohan' | 'kabir' | 'farah', id: string, text: string) => k.ok(who, id, 'answer', { text, askedAt: (await k.see('rohan', id)).question?.askedAt ?? 0 });
+/** Where a new project runs is asked right after its home. That question has its own tests, in runsOn. */
+const answer: typeof say = async (who, id, text) => {
+  const r = await say(who, id, text);
+  return r.question?.text.startsWith('Where will') ? say(who, id, 'Vercel') : r;
+};
 
 describe('one request, from a message to live', () => {
   it('walks all fifteen steps, with an agent at each and a person at every gate', async () => {

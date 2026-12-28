@@ -13,9 +13,12 @@ import { reachable } from '../repository.js';
 import { lockProjects, projectCalled, sharedProject, waitsFor } from '../sameProject.js';
 import { agentSays, FREE, plural } from '../say.js';
 import { BLIND, codeText } from '../tester.js';
+import { packageFindings, packagesText, PACKAGE_LIST, type NewPackage } from '../packageList.js';
 import { bullets } from '../words.js';
 import { makeDoc, newest, type Apply, type Job, type JobInput } from './job.js';
 import { branchInstead, onNewBranch, overtaken, startOver } from './overtaken.js';
+import { packageWords, withoutList, withPackages } from './packages.js';
+import { placeOfProject } from './place.js';
 import { builtFiles, droppedFiles, lastVersion, live, mergedRounds } from './versions.js';
 
 /** From an approved spec to a pull request: the project's home, the branch with its spec pack, the code, the scan. */
@@ -114,6 +117,8 @@ const FENCE = 'No new tables, columns, repositories or projects.';
 
 async function branch(i: JobInput): Promise<Apply> {
   const { request: r, got, host } = i;
+  const { ask: askPlace, keep } = placeOfProject(i);
+  if (askPlace) return askPlace;
   const stories = live(got.stories);
   const { value: pack } = await writeContextPack(i.chat, { stories, spec: specOf(got.docs), schematic: await schematicOf(i.db, host), hasRepo: host !== undefined, got });
   const at = host ? await host.tree() : null;
@@ -127,6 +132,7 @@ async function branch(i: JobInput): Promise<Apply> {
     throw e;
   }) : false;
   return async (tx, now) => {
+    if (!(await keep(tx, now))) return false;
     await makeDoc(tx, now, 'context_pack', 'devops', context, pack.edit.length ? `Edit: ${pack.edit.map((e) => e.file).join(', ')}` : 'What this change touches, from project memory and the spec.');
     await makeDoc(tx, now, 'branch', 'devops', [`# ${name}`, host ? `In ${host.repo}, from ${at?.commit.slice(0, 10) ?? ''}.` : 'No repository is connected for this project, so the branch is only a name: the spec pack stays here, with the request.', '## Spec pack', bullets(files.map((f) => `\`${f.path}\``)), '> The hidden acceptance tests are not in it.'].join('\n\n'), `${name}, with the spec pack${host ? '' : ' (no repository connected)'}`);
     await agentSays(tx, now, 'devops', 'DONE', host ? (theirs ? `The branch ${name} in ${host.repo} holds people’s work already, so nothing was written there. The spec pack is here, with the request. Choose “I’ll build it” to go on with that work.` : `Made the branch ${name} in ${host.repo}, with the spec pack and context.md inside.`) : `Prepared the spec pack and context.md. No repository is connected for this project, so ${name} exists here only by name.`, { kind: 'branch_ready', tellJira: true, feed: { tone: 'agent', text: `${now.id} is ready to build.` } });
@@ -182,14 +188,16 @@ async function viewFor(i: JobInput, story: StoryRow, built: readonly CodeFile[],
   if (!host || !at) return { repo: built.length ? { paths: new Set(built.map((f) => f.path)), read: built } : null, commit: '' };
   const { commit, paths, taken } = at;
   // A small repository is read whole; in a bigger one the agent says what it wants to see first.
-  const wanted = paths.length <= SMALL ? paths : (await pickFiles(i.chat, story, paths, i.got)).value;
+  const picked = paths.length <= SMALL ? paths : (await pickFiles(i.chat, story, paths, i.got)).value;
+  // Which packages are there, and in which versions, matters to every story.
+  const wanted = [...new Set([...paths.filter((p) => p === PACKAGE_LIST), ...picked])];
   const read: CodeFile[] = [];
   for (const path of wanted) {
     const content = built.some((f) => f.path === path) ? null : await host.read(path, commit);
     if (content !== null) read.push({ action: 'change', path, content });
   }
   const all = [...taken, ...built.map((f) => f.path)];
-  return { commit, repo: { paths: new Set(all), read: [...built, ...read], fresh: i.project?.repo === host.repo && !all.some(isPackageList) } };
+  return { commit, repo: { paths: new Set(all), read: [...built, ...read], fresh: i.project?.repo === host.repo && !all.some(isPackageList), adds: i.packages !== undefined && i.project?.repo === host.repo } };
 }
 
 async function code(i: JobInput, c: CodeRow): Promise<Apply> {
@@ -219,11 +227,12 @@ async function code(i: JobInput, c: CodeRow): Promise<Apply> {
 
 const lineCount = (files: readonly CodeFile[]): number => files.reduce((n, f) => n + f.content.split('\n').length, 0);
 
-export function pullBody(r: RequestRow, stories: readonly StoryRow[], codes: readonly CodeRow[], own: boolean): string {
+export function pullBody(r: RequestRow, stories: readonly StoryRow[], codes: readonly CodeRow[], own: boolean, added: readonly NewPackage[] = []): string {
   const last = live(stories).flatMap((s) => codes.filter((c) => c.story_ref === s.ref && c.files.length > 0).at(-1) ?? []);
   return [
     `**${r.id}: ${r.title}**`, r.analysis?.summary ?? '',
     ...last.map((c) => [`### ${c.story_ref}: ${stories.find((s) => s.ref === c.story_ref)?.title ?? ''}`, c.summary, c.packages.length ? `New packages: ${c.packages.map((p) => `\`${p.name}\` (${p.why})`).join(', ')}` : '', c.notes.length ? bullets(c.notes) : ''].filter(Boolean).join('\n\n')),
+    added.length ? `### New packages\n\n${packagesText(added)}` : '',
     r.build_way === 'B' ? 'Written by FlightDeck’s Coding agent. **Nothing here has been run yet.**' : 'Built by hand; opened by FlightDeck.',
     own ? 'It is merged when a reviewer approves it in FlightDeck (gate H4).' : 'A draft: review it at gate H4 in FlightDeck, and merge it here once this repository’s own checks pass.',
   ].filter(Boolean).join('\n\n');
@@ -246,7 +255,7 @@ async function publish(i: JobInput): Promise<Apply> {
       await agentSays(tx, now, 'devops', 'UNABLE', `There is nothing new on ${now.branch ?? 'the branch'} in ${host.repo} yet. Push your work there, then say it is pushed again.`, { to: now.builder ?? 'developer', kind: 'nothing_pushed', tellJira: true });
     };
   }
-  const files = byHand ? (pushed?.files ?? []) : builtFiles(codes, got.stories);
+  const { files, added } = await withPackages(i, codes, byHand ? (pushed?.files ?? []) : builtFiles(codes, got.stories), at, byHand);
   const pack = newest(got.docs, 'context_pack')?.body ?? '';
   const scan = files.length || unread.length ? await scanChange(i.chat, files, unread) : null;
   const self = !byHand && files.length ? (await selfDiff(i.chat, files, pack)).value : null;
@@ -259,7 +268,7 @@ async function publish(i: JobInput): Promise<Apply> {
     // The spec pack was for the builder: it never goes into the project.
     const remove = [...packFiles(r.id, got.docs, live(got.stories), pack).map((f) => f.path), ...(byHand ? [] : droppedFiles(codes, files, at.taken))];
     head = await host.commit({ ...(pushed ? { onto: pushed.head } : {}), branch: onBranch, from: at.commit, message: `${r.kind === 'bug' || r.rework_count ? 'fix' : 'feat'}(${r.id}): ${r.title}`.slice(0, 200), files: byHand ? [] : files, remove });
-    url = await host.openPull({ branch: onBranch, title: `${r.id}: ${r.title}`, body: pullBody(r, got.stories, codes, own), draft: !own });
+    url = await host.openPull({ branch: onBranch, title: `${r.id}: ${r.title}`, body: pullBody(r, got.stories, codes, own, added), draft: !own });
   }
   return async (tx, seen) => {
     const now = { ...seen, branch: onBranch };
@@ -268,7 +277,7 @@ async function publish(i: JobInput): Promise<Apply> {
       for (const s of live(got.stories)) {
         await askCode(tx, { requestId: now.id, ref: s.ref, feedback: '', askedBy: null, askedByName: now.builder ?? 'a developer', autoRound: 0 });
         const row = (await listCode(tx, now.id)).filter((c) => c.story_ref === s.ref).at(-1);
-        if (row) await saveCode(tx, row.id, { summary: r.build_way === 'A' ? 'Built by hand.' : 'As it is on the branch now.', notes: [], files, covers: [], packages: [], base_commit: host ? 'branch' : '' });
+        if (row) await saveCode(tx, row.id, { summary: r.build_way === 'A' ? 'Built by hand.' : 'As it is on the branch now.', notes: [], files: withoutList(files, at), covers: [], packages: [], base_commit: host ? 'branch' : '' });
       }
     }
     const lines = `${plural(files.length, 'file')}, ${lineCount(files)} lines`;
@@ -279,10 +288,10 @@ async function publish(i: JobInput): Promise<Apply> {
       await makeDoc(tx, now, 'agent_prompts', 'coding', ['# How the Coding agent worked', ...(self ? [`**For the reviewer:** ${self.summary}`, ...(self.odd.length ? ['Does not follow the project’s ways:', bullets(self.odd.map((o) => `\`${o.file}\`: ${o.what}`))] : [])] : []), ...notes].join('\n\n'), self?.summary ?? 'Its plan, notes and tests for this build.');
     }
     await makeDoc(tx, now, 'scan_summary', 'devops', scan ? scanText(scan, now.title) : 'There was no code to read.', scan ? scanWords(scan) : 'There was no code to read.');
-    await agentSays(tx, now, byHand ? 'devops' : 'coding', 'DONE', `${byHand ? `Read what ${host ? 'was pushed' : 'was built'}` : 'The build is done'}: ${lines}.${url ? ` The pull request is open: ${url}` : host ? '' : ' No repository is connected, so the files stay in FlightDeck, and they were written without seeing the project’s code.'}`, { kind: 'built', tellJira: true, data: { url }, feed: { tone: 'agent', text: `${now.id} is built and waits for a review.` } });
+    await agentSays(tx, now, byHand ? 'devops' : 'coding', 'DONE', `${byHand ? `Read what ${host ? 'was pushed' : 'was built'}` : 'The build is done'}: ${lines}.${url ? ` The pull request is open: ${url}` : host ? '' : ' No repository is connected, so the files stay in FlightDeck, and they were written without seeing the project’s code.'}${packageWords(added)}`, { kind: 'built', tellJira: true, data: { url }, feed: { tone: 'agent', text: `${now.id} is built and waits for a review.` } });
     if (scan) await agentSays(tx, now, 'devops', 'NOTE', scanWords(scan), { kind: 'scanned' });
     const { reread: _, ...facts } = now.facts;
-    await enter(tx, now, 'h4', { branch: onBranch, pull_url: url, facts: { ...facts, unread: unread.map((u) => u.path), serious: scan ? seriousOf(scan) : [], ...(head ? { head } : {}) } });
+    await enter(tx, now, 'h4', { branch: onBranch, pull_url: url, facts: { ...facts, unread: unread.map((u) => u.path), serious: [...(scan ? seriousOf(scan) : []), ...packageFindings(added)], packages: added, ...(head ? { head } : {}) } });
   };
 }
 

@@ -2,6 +2,7 @@ import { buildApp } from './app.js';
 import { ConfigError, loadConfig, loadDotEnv } from './config.js';
 import { createPgDb } from './db/db.js';
 import { migrate } from './db/migrate.js';
+import { npmIndex } from './delivery/npm.js';
 import { createJiraClient } from './jira/jiraClient.js';
 import { startDailyScheduler, visitor } from './radar/dailyScheduler.js';
 import { createOpenWebUIClient } from './radar/openWebUI.js';
@@ -25,6 +26,7 @@ async function main(): Promise<void> {
   app = await buildApp({
     config,
     db,
+    packages: npmIndex(),
     ...(config.openWebUI ? { openWebUI: createOpenWebUIClient(config.openWebUI) } : {}),
     ...(config.projectMemory ? { projectMemory: createProjectMemoryClient(config.projectMemory) } : {}),
     ...(config.deliveryMemory ? { deliveryMemory: createProjectMemoryClient(config.deliveryMemory) } : {}),

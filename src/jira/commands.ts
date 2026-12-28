@@ -34,9 +34,13 @@ export function answerText(q: Pick<QuestionRow, 'options'>, said: string): strin
   return rest ? `${option.label}: ${rest}` : option.label;
 }
 
-/** "/pick 1 3" or "/pick 1, 3" or "/pick none". Null when it is not a list of numbers of these needs. */
+const TOGETHER = /[\s,;]+together[\s.!]*$/i;
+/** "/pick 1 3 together": one request for all of them. */
+export const keepsTogether = (rest: string): boolean => TOGETHER.test(rest.slice(0, 200));
+
+/** "/pick 1 3" or "/pick 1, 3" or "/pick none", with or without "together". Null when it is not a list of numbers of these needs. */
 export function pickedIn(rest: string, candidates: readonly Candidate[]): string[] | null {
-  const text = rest.trim().slice(0, 200);
+  const text = rest.slice(0, 200).replace(TOGETHER, '').trim();
   if (/^(none|nothing|0)$/i.test(text)) return [];
   if (!/^\d{1,2}(?:[\s,;&+]+(?:and\s+)?\d{1,2})*$/i.test(text)) return null;
   const ids = (text.match(/\d{1,2}/g) ?? []).map((n) => candidates[Number(n) - 1]?.id);

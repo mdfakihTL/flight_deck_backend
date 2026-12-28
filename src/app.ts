@@ -15,6 +15,7 @@ import { createGitHubHome } from './delivery/githubHome.js';
 import { createEngine, type Engine } from './delivery/engine.js';
 import type { Look } from './delivery/looks.js';
 import { allLooks } from './delivery/looksRepo.js';
+import type { PackageIndex } from './delivery/npm.js';
 import { registerFloorRoutes } from './delivery/routes.js';
 import type { JiraClient } from './jira/jiraClient.js';
 import { registerJiraRoutes } from './jira/routes.js';
@@ -49,6 +50,8 @@ export interface AppDeps {
   codeHomes?: CodeHomes;
   /** How TLE's applications look, for mockups; unset, read from the database and the folder in the settings. */
   looks?: () => Promise<readonly Look[]>;
+  /** Where the packages that agents ask for are looked up; unset, FlightDeck only lists their names. */
+  packages?: PackageIndex;
   /** How the smoke and load tests reach a test site; tests stand in for it. */
   fetchSite?: Fetch;
   /** Test settings for the delivery engine and the Jira sync. */
@@ -175,6 +178,7 @@ function registerDelivery(app: FastifyInstance, deps: AppDeps, guards: ReturnTyp
     ...(memory ? { memory } : {}),
     ...(host ? { host } : {}),
     homes,
+    ...(deps.packages ? { packages: deps.packages } : {}),
     ...(deps.delivery?.retryDelayMs !== undefined ? { retryDelayMs: deps.delivery.retryDelayMs } : {}),
   });
   const urlOf = (id: string): string | null => (config.appUrl ? `${config.appUrl}/#/requests/${id}` : null);

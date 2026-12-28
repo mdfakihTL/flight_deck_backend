@@ -40,7 +40,7 @@ const several = async (n: 1 | 2): Promise<{ repo: FakeRepo; ids: string[] }> => 
     await k.gate('farah', id, 'Approve');
   }
   const first = ids[0] ?? '';
-  await k.ok('farah', first, 'answer', { text: 'GitHub', askedAt: (await k.see('rohan', first)).question?.askedAt ?? 0 });
+  for (const text of ['GitHub', 'Vercel']) await k.ok('farah', first, 'answer', { text, askedAt: (await k.see('rohan', first)).question?.askedAt ?? 0 });
   const repo = home.repos.get('tle/desk-flow');
   if (!repo) throw new Error('no repository');
   return { repo, ids };

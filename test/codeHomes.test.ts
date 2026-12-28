@@ -224,7 +224,7 @@ describe('a new project’s name and home', () => {
     expect(homePicked('Somewhere else')).toBeNull();
   });
 
-  const row = (over: Partial<ProjectRow>): ProjectRow => ({ id: '1', name: 'visitor-log', about: 'Who came', home: 'aws', repo: 'visitor-log', url: 'u', base_branch: 'dev', tag: 'abc', first_request: 'REQ-1001', chosen_by: 'Asha', made_by: 'Farah', made_at: new Date('2026-12-23'), in_graph: false, graph_seen_at: null, created_at: new Date('2026-12-23'), ...over });
+  const row = (over: Partial<ProjectRow>): ProjectRow => ({ id: '1', name: 'visitor-log', about: 'Who came', home: 'aws', runs_on: null, repo: 'visitor-log', url: 'u', base_branch: 'dev', tag: 'abc', first_request: 'REQ-1001', chosen_by: 'Asha', made_by: 'Farah', made_at: new Date('2026-12-23'), in_graph: false, graph_seen_at: null, created_at: new Date('2026-12-23'), ...over });
   it('is known again by name', () => {
     expect(projectNamed({ projects: [{ name: 'Visitor log' }] }, [row({})])?.id).toBe('1');
     expect(projectNamed({ projects: [{ name: 'alumni' }] }, [row({})])).toBeNull();

@@ -123,7 +123,7 @@ export function registerFloorRoutes(app: FastifyInstance, deps: FloorDeps): void
     });
   }
 
-  action('pick', z.object({ ids: z.array(z.string().max(40)).max(8) }), (id, who, b) => engine.pick(id, who, b.ids));
+  action('pick', z.object({ ids: z.array(z.string().max(40)).max(8), together: z.boolean().default(false) }), (id, who, b) => engine.pick(id, who, b.ids, b.together));
   action('gate', GateBody, (id, who, b) => engine.decide(id, who, { choice: b.choice, note: b.note, gate: b.gate, since: new Date(b.since) }));
   action('answer', z.object({ text: words(2_000).pipe(z.string().min(1, 'Write an answer.')), askedAt: z.number().int().positive() }), (id, who, b) => engine.answer(id, who, b.text, new Date(b.askedAt)));
   action('build', Nothing, (id, who) => engine.askBuild(id, who));

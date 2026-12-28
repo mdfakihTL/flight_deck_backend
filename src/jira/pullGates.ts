@@ -1,6 +1,6 @@
 import { findRequest, listEvents, listQuestions, openQuestions, type QuestionRow, type RequestRow } from '../delivery/deliveryRepo.js';
 import { gateStage, infoOf, isOver, labelOf, personId, Refused, type Actor, type GateId } from '../delivery/deliveryRules.js';
-import { answerText, pickedIn, readCommand, type Command, type CommandWord } from './commands.js';
+import { answerText, keepsTogether, pickedIn, readCommand, type Command, type CommandWord } from './commands.js';
 import { isGateId, isOpenGate, isPast, openGate, openVersion, questionRef, readbackNow } from './gates.js';
 import { isDropped, type JiraComment, type JiraIssue } from './jiraClient.js';
 import { linksOf, type LinkRole, type LinkRow } from './jiraRepo.js';
@@ -72,7 +72,7 @@ async function gateHere(d: PullDeps, link: LinkRow, r: RequestRow, at: Date): Pr
 
 const NO: Readonly<Partial<Record<GateId, string>>> = { H2: 'Ask for changes', H4: 'Request changes', H5: 'Found a problem', H6: 'Not yet' };
 const HOW_ELSE: Readonly<Partial<Record<GateId, string>>> = {
-  H0: 'Comment `/pick` and the numbers, eg `/pick 1 3`, or `/pick none`.', H1: 'At triage, comment `/close` and the reason, or `/merge` and the request it repeats.', H3: 'Comment `/build` for the Coding agent, or `/mine` to build it yourself.',
+  H0: 'Comment `/pick` and the numbers, eg `/pick 1 3` (or `/pick 1 3 together`), or `/pick none`.', H1: 'At triage, comment `/close` and the reason, or `/merge` and the request it repeats.', H3: 'Comment `/build` for the Coding agent, or `/mine` to build it yourself.',
 };
 
 const ticked = (r: RequestRow): string[] => r.candidates.filter((c) => c.picked).map((c) => c.id);
@@ -109,7 +109,7 @@ async function pick(d: PullDeps, link: LinkRow, who: Actor, rest: string, at: Da
   if ((await gateHere(d, link, r, at)) !== 'H0') throw new Refused('stale', 'There is nothing to pick any more.');
   const ids = pickedIn(rest, r.candidates);
   if (!ids) throw new Refused('bad_request', `Write the numbers from the list, eg “/pick 1”. There ${r.candidates.length === 1 ? 'is one need' : `are ${r.candidates.length} needs`}.`);
-  await d.engine.pick(r.id, who, ids);
+  await d.engine.pick(r.id, who, ids, keepsTogether(rest));
 }
 
 async function buildWord(d: PullDeps, link: LinkRow, who: Actor, word: 'build' | 'confirm' | 'mine', at: Date): Promise<void> {

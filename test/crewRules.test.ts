@@ -151,7 +151,7 @@ describe('what the AWS DevOps agent may plan', () => {
     expect(said({ steps: [...plan.steps].reverse() })).toMatch(/dev, then uat, then prod/);
     expect(said({ cost: 'Runs in us-east-1' })).toMatch(/keeps its data in India/);
     expect(said({ cost: 'Runs in ap-south-1' })).toBe('');
-    expect(said({ summary: 'The queue has been created.' })).toMatch(/no access to AWS/);
+    expect(said({ summary: 'The queue has been created.' })).toMatch(/no access to what runs/);
     expect(said({ database: [{ step: 'Add a table', undo: 'Drop it' }] })).toMatch(/no new table or column/);
     expect(releasePlanProblems(plan, { fence: { ...a.fence, new_table: true } }).join()).toMatch(/BRD adds a table/);
   });

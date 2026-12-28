@@ -9,6 +9,7 @@ import { modelOf } from './deliveryRules.js';
 import type { Serious } from './facts.js';
 import type { Gathered } from './gather.js';
 import { holdsSecret } from './repoRules.js';
+import { RELEASE_PLACE, VERCEL_ABROAD, type RunsOn } from './runsOn.js';
 import { SECURITY_LIST, sharedBlocks, type Shared } from './shared.js';
 import type { Analysis } from './specs.js';
 import { codeText, isInFile, publicPlanText, type TestPlan } from './tester.js';
@@ -26,10 +27,10 @@ const ENVS = ['dev', 'uat', 'prod'] as const;
 
 export const ReleasePlanSchema = z.object({
   summary: line(700),
-  changes: z.array(z.object({ service: line(120), what: line(400), kind: z.enum(['new', 'change', 'none']), why: line(300) })).min(1, 'say what changes in AWS, or one line with kind "none"').max(20),
+  changes: z.array(z.object({ service: line(120), what: line(400), kind: z.enum(['new', 'change', 'none']), why: line(300) })).min(1, 'say what changes where it runs, or one line with kind "none"').max(20),
   settings: z.array(z.object({ name: z.string().trim().regex(/^[A-Z][A-Z0-9_]{1,80}$/, 'must be a setting name like REMINDER_DAYS'), secret: z.boolean(), why: line(300) })).max(20).default([]),
   database: z.array(z.object({ step: line(400), undo: line(400) })).max(12).default([]),
-  steps: z.array(z.object({ env: z.enum(ENVS), what: line(400), who: line(120), check: line(300), undo: line(300) })).min(3).max(24),
+  steps: z.array(z.object({ env: z.enum(ENVS), what: line(400), who: line(120), check: line(300), undo: line(300) })).min(2).max(24),
   rollback: z.object({ when: z.array(line(300)).min(1, 'say when to roll back').max(8), how: z.array(line(300)).min(1, 'say how to roll back').max(10) }),
   watch: z.array(z.object({ what: line(200), limit: line(160), tell: line(160) })).min(1, 'needs at least one alarm').max(10),
   cost: line(600),
@@ -38,12 +39,12 @@ export const ReleasePlanSchema = z.object({
 });
 export type ReleasePlan = z.infer<typeof ReleasePlanSchema>;
 
-const SHAPE = `{
+const shapeFor = (place: RunsOn): string => `{
  "summary": "how this goes live, in two or three sentences",
- "changes": [{"service": "ECS service, RDS, S3, SQS ...", "what": "...", "kind": "new | change | none", "why": "..."}],
+ "changes": [{"service": "${RELEASE_PLACE[place].services}", "what": "...", "kind": "new | change | none", "why": "..."}],
  "settings": [{"name": "SETTING_NAME", "secret": false, "why": "what it decides"}],
  "database": [{"step": "one change that the running version survives", "undo": "how to take it back"}],
- "steps": [{"env": "dev | uat | prod", "what": "...", "who": "role that does it", "check": "how to see that it worked", "undo": "how to take it back"}],
+ "steps": [{"env": "${RELEASE_PLACE[place].envs}", "what": "...", "who": "role that does it", "check": "how to see that it worked", "undo": "how to take it back"}],
  "rollback": {"when": ["what must happen before you roll back, with a number"], "how": ["..."]},
  "watch": [{"what": "metric or log", "limit": "when it is too much", "tell": "who hears"}],
  "cost": "what it adds a month and why; label what you assume",
@@ -55,28 +56,35 @@ const IN_INDIA = new Set(['ap-south-1', 'ap-south-2']);
 /** "is deployed", "has been created": it has no access, so it cannot know. */
 const CLAIMS = /\b(?:has|have) been (?:deployed|created|released|provisioned|applied)\b|\bI (?:have )?(?:deployed|created|ran|checked)\b/i;
 
-export function releasePlanProblems(p: ReleasePlan, a: Pick<Analysis, 'fence'> | null): string[] {
+export function releasePlanProblems(p: ReleasePlan, a: Pick<Analysis, 'fence'> | null, place: RunsOn = 'aws'): string[] {
   const all = JSON.stringify(p);
   const order = p.steps.map((s) => ENVS.indexOf(s.env));
   const abroad = [...new Set((all.match(REGION) ?? []).map((r) => r.toLowerCase()).filter((r) => !IN_INDIA.has(r)))];
+  const { needs, strangers } = RELEASE_PLACE[place];
+  const elsewhere = [...new Set(strangers ? (all.match(strangers) ?? []) : [])];
+  const farAway = [...new Set(place === 'vercel' ? (all.match(VERCEL_ABROAD) ?? []) : [])];
   const touchesData = a !== null && (a.fence.new_table || a.fence.new_column);
   return [
-    ...ENVS.filter((e) => !p.steps.some((s) => s.env === e)).map((e) => `steps: there is no step for ${e}`),
+    ...needs.filter((e) => !p.steps.some((s) => s.env === e)).map((e) => `steps: there is no step for ${e}`),
     ...(order.some((n, i) => i > 0 && n < (order[i - 1] ?? 0)) ? ['steps: they must go dev, then uat, then prod'] : []),
     ...(abroad.length ? [`${abroad.join(', ')}: TLE keeps its data in India. Use ap-south-1 or ap-south-2`] : []),
+    ...(farAway.length ? [`${farAway.join(', ')}: name only Mumbai, bom1`] : []),
+    ...(elsewhere.length ? [`It runs on Vercel, not on AWS: leave out ${elsewhere.join(', ')}`] : []),
     ...(p.database.length > 0 && !touchesData ? ['database: the BRD says there is no new table or column. Leave it empty'] : []),
     ...(p.database.length === 0 && touchesData ? ['database: the BRD adds a table or a column. Say how it is changed and how that is undone'] : []),
-    ...(CLAIMS.test(all) ? ['It says something was done. You have no access to AWS: write what people have to do'] : []),
+    ...(CLAIMS.test(all) ? ['It says something was done. You have no access to what runs: write what people have to do'] : []),
   ];
 }
 
 export function writeReleasePlan(
   chat: OpenWebUIClient,
-  i: { analysis: Analysis | null; brd: string; architecture: string | null; stories: readonly StoryRow[]; tests: TestPlan | null; shared: Shared },
+  i: { analysis: Analysis | null; brd: string; architecture: string | null; stories: readonly StoryRow[]; tests: TestPlan | null; place?: RunsOn | null; shared: Shared },
 ): Promise<Asked<ReleasePlan>> {
+  const place = i.place ?? 'aws';
   const prompt = joinPrompt([
     'REAL RUN. Job (2): write the release plan for this approved work.',
-    `Reply with one JSON object only, no code fence, in this shape:\n${SHAPE}`,
+    `Reply with one JSON object only, no code fence, in this shape:\n${shapeFor(place)}`,
+    RELEASE_PLACE[place].facts,
     'Use the services the project already runs on: anything new needs a reason from the architecture. Every step has a check and an undo. Production comes last, after QA accepted it on UAT. A plan for a small change is short: three to six steps.',
     fence('documents', i.stories.map((s) => `${s.ref}: ${s.title}. ${s.detail.description ?? ''}`).join('\n'), 10_000),
     fence('documents', i.architecture ?? '', 30_000),
@@ -84,7 +92,7 @@ export function writeReleasePlan(
     fence('documents', i.tests ? publicPlanText(i.tests) : '', 5_000),
     ...sharedBlocks(i.shared),
   ]);
-  return askJson(chat, DEVOPS, prompt, ReleasePlanSchema, (p) => releasePlanProblems(p, i.analysis));
+  return askJson(chat, DEVOPS, prompt, ReleasePlanSchema, (p) => releasePlanProblems(p, i.analysis, place));
 }
 
 // ------------------------------------------------------------------ the document
@@ -93,12 +101,12 @@ const ENV_WORDS = { dev: 'Dev', uat: 'UAT', prod: 'Production' } as const;
 const KIND = { new: 'New', change: 'Changes', none: 'Stays as it is' } as const;
 
 /** `code`: where the approved code is, eg "tle/fees-api on GitHub". */
-export function releasePlanText(p: ReleasePlan, about: { tests: TestPlan | null; code?: string }): string {
+export function releasePlanText(p: ReleasePlan, about: { tests: TestPlan | null; code?: string; place?: RunsOn | null }): string {
   const secrets = p.settings.some((s) => s.secret);
   return [
     p.summary,
     `> ${about.code ? `The code is in ${about.code}. ` : ''}FlightDeck does not put it on a server. People carry out these steps; nothing here has been done yet.`,
-    '## What changes in AWS',
+    `## ${RELEASE_PLACE[about.place ?? 'aws'].heading}`,
     table(['Service', 'What', 'Kind', 'Why'], p.changes.map((c) => [c.service, c.what, KIND[c.kind], c.why])),
     '## Settings',
     p.settings.length ? table(['Name', 'Secret', 'Why'], p.settings.map((s) => [`\`${s.name}\``, s.secret ? 'Yes' : 'No', s.why])) : 'None.',

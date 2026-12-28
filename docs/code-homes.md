@@ -9,12 +9,14 @@ its code should live, makes the repository there, pushes approved code to it, an
 2. **After H2**, before the first branch, the AWS DevOps agent asks the tech lead: *GitHub or in-house AWS (CodeCommit)?*
    It can be answered in the app or in Jira. The choice is written down as a project (`delivery_projects`).
    If a project it may be about is here already, the first choice is *The same project: “visitor-log”*.
+   For a project on GitHub it then asks *where it will run: Vercel or in-house AWS?*, once for each project (see below).
 3. **The private repository is made** there at once. If that place is not connected, the choice is kept and the code stays in
    FlightDeck.
 4. **The story branch** is made, for example `feature/req-1001-visitor-log`, with the spec pack in `.pipeline/`. The hidden
    tests are never in it.
-5. **After the build** the code is on that branch, the spec pack is gone from it, and a pull request is open.
-6. **When the reviewer approves at H4** (with a reason, if the security reading still has serious findings), FlightDeck merges the pull request in a repository **it made**. In a repository of
+5. **After the build** the code is on that branch, the spec pack is gone from it, and a pull request is open. The packages
+   the code needs are in its `package.json` (see below).
+6. **When the reviewer approves at H4** (with a reason, if there are still serious findings), FlightDeck merges the pull request in a repository **it made**. In a repository of
    the team’s it never merges: the pull request stays a draft, and the developer says when it is merged.
 7. **Every agent reads the project’s record before its next job**: where the code is, and what was pushed when. A later
    request about the same project works in the same repository.
@@ -62,6 +64,54 @@ yourself.
 | Work starts from | `main` | `dev` |
 | Pull request in a team’s repository | A draft. On GitHub’s free plan private repositories have no drafts: then its title starts with “Draft:” | CodeCommit has no drafts: its title starts with “Draft:” |
 
+## New packages
+
+Agents never write `package.json` in a project that exists. They name what they need, and FlightDeck adds it. This
+happens only in repositories FlightDeck made that have a `package.json` in the main folder.
+
+- **What is added:** what the agents named, what the code imports, and what the scripts in `package.json` start (`next`,
+  `eslint` and so on), if it is not listed yet. The first time this includes what the code of earlier work imports.
+  TypeScript projects also get the `@types/…` package of anything that brings no types.
+- **Which version:** the newest one on npm at that moment, as an exact number. What is listed already keeps its version.
+- **Who decides:** the reviewer. At H4 the app and the item in Jira list each package with its version and why it is
+  needed. Approving the change adds them. Sent back, the list is worked out again.
+- **What needs a reason to approve:** a name npm does not know (it is not added), one with under 5,000 downloads a week, one
+  its makers gave up, one that does not come from npm, and one whose exact version does not fit another package in the
+  project.
+- **Every new package is listed,** also the ones a new project starts with and the ones a person pushed to the branch by
+  hand. After such a push FlightDeck adds nothing itself; it lists what the branch brings, with the same warnings.
+- **Locked versions:** if the project has a lock file, only npm can write it. Then nothing is added, and the reviewer sees
+  the command a person has to run.
+- **Projects with Python, PHP or another language in them:** only what TypeScript and JavaScript files import is looked up,
+  so that a Python package never becomes an npm package of the same name. What was named and left out is listed too.
+- **An app in a folder with its own `package.json`:** FlightDeck adds nothing for it. It looks after the list in the main
+  folder only.
+
+FlightDeck asks `registry.npmjs.org` and `api.npmjs.org`, without a login, and sends only the name of the package. It
+never installs or runs one. If npm does not answer, the job tries again and then waits for Resume.
+
+## Where a project runs
+
+The tech lead answers once for each project. The question comes before the first branch, or at the release for a project
+from before this question. The answer is in `delivery_projects.runs_on`. From then on every agent knows the place, and
+the release steps are for it. A project in CodeCommit runs in AWS without a question: Vercel cannot read it there.
+
+**FlightDeck has no access to Vercel or AWS.** People connect it once and carry out the release steps.
+
+### Connect a project to Vercel, once
+
+1. In Vercel: **Add New → Project**, and choose the repository. A private repository of a GitHub organisation needs a paid
+   plan (Pro).
+2. **Members:** Vercel deploys a commit in a private repository only when the GitHub account that made it is a member of the
+   Vercel team. FlightDeck commits with the account of its `GITHUB_TOKEN`, so add that one.
+3. **Settings → Environments → Production → Branch Tracking:** switch off *Auto-assign Custom Production Domains*. Vercel
+   puts every merge into `main` live by itself, and FlightDeck merges at H4, before anybody accepted the result.
+   Switched off, the new version is built and waits until somebody promotes it after H6.
+4. **Settings → Functions:** set the region to Mumbai (`bom1`). The usual one is in Washington.
+5. **Settings → Environment Variables:** enter the settings and secrets for Preview and for Production. A change counts from
+   the next deployment on.
+6. **The database is somewhere else**, and has to be in India too. Neon has no region in India: use it for made-up data only.
+
 ## Which repositories FlightDeck can touch
 
 Only the ones it made, and the one named in `GITHUB_REPO` for work on what TLE already has. A login may reach more; the
@@ -71,7 +121,8 @@ alone and asks for another name. **Do not remove the mark** before the repositor
 
 It never reads files that hold keys or passwords, going by their names and by what is in them. It never writes
 pipelines, containers, lock files, hooks or editor settings. A new project may bring its first `package.json` or
-`composer.json`, with plain version numbers and without scripts that start by themselves.
+`composer.json`, with plain version numbers and without scripts that start by themselves. After that FlightDeck adds
+packages by the rules above.
 
 ## Connect GitHub
 
@@ -136,4 +187,5 @@ FlightDeck may only **read** the team’s project memory (the graph of TLE’s c
 | “GitHub refused FlightDeck’s token” | It has run out. Start `npm run local` again, or set a new token |
 | “There is a repository called … already” | Choose another name on the request |
 | “AWS refused FlightDeck’s login” | Sign in to AWS again and check with `aws sts get-caller-identity` |
+| “npm did not answer” | The list of new packages could not be worked out. Wait a little, then press Resume |
 | “People have worked on the branch” | Somebody added a commit to the story branch. Take the build choice back and choose “I’ll build it” |

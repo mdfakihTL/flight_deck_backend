@@ -1,5 +1,6 @@
 import type { Queryable } from '../db/db.js';
 import type { HomeId, MadeRepository } from './codeHost.js';
+import type { RunsOn } from './runsOn.js';
 
 /** FlightDeck's own record of projects: where each one's code lives, and what happened to it. */
 
@@ -8,6 +9,8 @@ export interface ProjectRow {
   name: string;
   about: string;
   home: HomeId;
+  /** Where it runs once it is released. Null: nobody was asked yet. */
+  runs_on: RunsOn | null;
   /** Null until the repository is made. */
   repo: string | null;
   url: string | null;
@@ -30,7 +33,7 @@ export interface ProjectNote {
   at: Date;
 }
 
-const COLS = 'id::text AS id, name, about, home, repo, url, base_branch, tag, first_request, chosen_by, made_by, made_at, in_graph, graph_seen_at, created_at';
+const COLS = 'id::text AS id, name, about, home, runs_on, repo, url, base_branch, tag, first_request, chosen_by, made_by, made_at, in_graph, graph_seen_at, created_at';
 const MAX_SAME_NAME = 20;
 
 export async function findProject(db: Queryable, id: string | null, lock = false): Promise<ProjectRow | null> {
@@ -83,6 +86,18 @@ export async function changeProject(db: Queryable, id: string, name: string, hom
 export async function markMade(db: Queryable, id: string, made: MadeRepository, by: string): Promise<boolean> {
   const { rows } = await db.query('UPDATE delivery_projects SET repo = $2, url = $3, base_branch = $4, made_by = $5, made_at = now() WHERE id = $1 AND repo IS NULL RETURNING id', [id, made.repo, made.url, made.baseBranch, by.slice(0, 120)]);
   return rows.length > 0;
+}
+
+/** False when somebody chose already: the first answer counts. */
+export async function choosePlace(db: Queryable, id: string, place: RunsOn): Promise<boolean> {
+  return (await db.query('UPDATE delivery_projects SET runs_on = $2 WHERE id = $1 AND runs_on IS NULL RETURNING id', [id, place])).rows.length > 0;
+}
+
+/** The same question, still open on other requests about the project: nobody has to answer it again. */
+export async function dropSameQuestion(db: Queryable, projectId: string, decision: string): Promise<void> {
+  const { rows } = await db.query<{ request_id: string }>(
+    'UPDATE delivery_questions SET dropped = TRUE WHERE decision = $2 AND answered_at IS NULL AND NOT dropped AND request_id IN (SELECT id FROM delivery_requests WHERE project_id = $1) RETURNING request_id', [projectId, decision]);
+  await db.query('UPDATE delivery_requests SET jira_dirty = TRUE WHERE id = ANY($1::text[])', [rows.map((r) => r.request_id)]);
 }
 
 export async function markInGraph(db: Queryable, id: string, inGraph: boolean): Promise<void> {

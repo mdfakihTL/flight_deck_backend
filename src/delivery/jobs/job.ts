@@ -6,6 +6,7 @@ import { insertDoc, type DocRow, type RequestRow } from '../deliveryRepo.js';
 import type { DocKind, MainAgent } from '../deliveryRules.js';
 import type { Focus, Gathered } from '../gather.js';
 import type { Look } from '../looks.js';
+import type { PackageIndex } from '../npm.js';
 import type { ProjectRow } from '../projectRepo.js';
 import { cut } from '../say.js';
 
@@ -24,6 +25,8 @@ export interface JobInput {
   homes: CodeHomes;
   /** How TLE's applications look today, for a mockup. */
   looks: () => Promise<readonly Look[]>;
+  /** Where new packages are looked up. Unset: FlightDeck adds none, it only lists what the agents named. */
+  packages?: PackageIndex;
   /** The files an agent read whole with its tools so far in this job. */
   opened: () => readonly CodeFile[];
   /** Files written for this request and not merged yet: the agents’ tools show them on top of the repository. */

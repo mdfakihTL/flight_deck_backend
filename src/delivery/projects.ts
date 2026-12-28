@@ -1,6 +1,7 @@
 import type { Queryable } from '../db/db.js';
 import { HOME_NAME, HOMES, type HomeId } from './codeHost.js';
 import type { NewQuestion, RequestRow } from './deliveryRepo.js';
+import { PLACE_LINE } from './runsOn.js';
 import { findProject, knownProjects, listNotes, type ProjectNote, type ProjectRow } from './projectRepo.js';
 
 /**
@@ -64,6 +65,7 @@ export function projectLines(own: ProjectRow | null, notes: readonly ProjectNote
     ? [
         `This request is about the project “${own.name}”${whole || mineToo ? `: ${own.about}` : '.'}`,
         whole ? `Its code: ${whereWords(own)}.` : `Its code lives ${homeWords(own)}.`,
+        own.runs_on ? PLACE_LINE[own.runs_on] : '',
         own.repo ? '' : 'It is a new project: nothing of it exists yet.',
         whole && own.repo && !own.in_graph ? 'Project memory does not know this project yet: read its repository.' : '',
         ...(whole ? notes : []).map((n) => `- ${day(n.at)}${n.request_id ? `, ${n.request_id}` : ''}: ${n.text}`),
