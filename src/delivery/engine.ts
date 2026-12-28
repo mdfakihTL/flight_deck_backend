@@ -18,7 +18,7 @@ import { metered, type Meter } from './meter.js';
 import { blockerFor, costOf, floorSettings, spendNow, type Blocker } from './money.js';
 import { placeOf, reachable, type CodePlaces } from './repository.js';
 import { agentName, agentSays, controlSays } from './say.js';
-import { followersOf, lockProjects, waitsFor } from './sameProject.js';
+import { followersOf, lockProjects, TAKES_TURNS, waitsFor } from './sameProject.js';
 import { runnersFor } from './tools/runners.js';
 import { createToolbox, type Toolbox } from './tools/toolbox.js';
 import { withTools } from './tools/withTools.js';
@@ -186,7 +186,7 @@ export function createEngine(d: EngineDeps): Engine {
       await patchRequest(tx, seen.id, { busy_since: null, busy_token: null });
       return null;
     }
-    if (got.stage === 'branch') {
+    if (TAKES_TURNS.includes(got.stage)) {
       // Two requests about one project that look at the same time must not both begin.
       await lockProjects(tx);
       const turn = await waitsFor(tx, got, job.name);

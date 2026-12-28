@@ -81,7 +81,10 @@ export function fakeCodeCommit(pageSize = 2): FakeCodeCommit {
       if (before && gone.length === 0 && files.every(([p, c]) => Buffer.compare(before.get(p) ?? Buffer.alloc(0), c) === 0)) throw no('NoChangeException');
       return { commitId: add(r, String(i.branchName), head, String(i.commitMessage), files, gone) };
     },
-    GetCommitCommand: (i) => ({ commit: { message: repoOf(i).commits.get(String(i.commitId))?.message } }),
+    GetCommitCommand: (i) => {
+      const c = repoOf(i).commits.get(String(i.commitId));
+      return { commit: { message: c?.message, parents: c?.parent ? [c.parent] : [] } };
+    },
     GetDifferencesCommand: (i) => {
       const before = repoOf(i).commits.get(String(i.beforeCommitSpecifier ?? ''))?.files;
       const all = [...(repoOf(i).commits.get(String(i.afterCommitSpecifier))?.files ?? [])].filter(([p, c]) => !before || Buffer.compare(before.get(p) ?? Buffer.alloc(0), c) !== 0).map(([p]) => p);

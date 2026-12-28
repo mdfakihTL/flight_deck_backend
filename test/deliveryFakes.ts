@@ -126,22 +126,37 @@ export interface FakeRepo extends CodeHost {
   closed: Set<string>;
   /** The head of a branch, as it is now. */
   headOf: (branch: string) => string;
+  /** Somebody else changes the base branch: null takes a file away. */
+  push: (files: Record<string, string | null>) => void;
 }
 export function fakeRepo(repo = 'tle/fees-api', files: Record<string, string> = { 'README.md': '# Fees\n', 'src/app.ts': 'export const app = 1;\n', 'package.json': '{"name":"fees"}\n' }): FakeRepo {
   const base = new Map(Object.entries(files));
   const branches = new Map<string, Map<string, string>>();
   let n = 1;
+  const now = (): string => `c${n}`.padEnd(12, '0');
+  /** The base branch as it was at each earlier commit, and where each branch began. */
+  const earlier = new Map<string, Map<string, string>>();
+  const began = new Map<string, Map<string, string>>();
+  const origins = new Map<string, { from: string; head: string }>();
+  const step = (change: () => void): void => {
+    earlier.set(now(), new Map(base));
+    change();
+    n += 1;
+  };
   const headOf = (branch: string): string => `h${[...(branches.get(branch) ?? [])].map(([p, c]) => `${p}:${c.length}`).join()}`;
   const me: FakeRepo = {
     home: 'github', repo, files: base, branches, commits: [], merged: [], closed: new Set(), headOf,
-    tree: async () => ({ commit: `c${n}`.padEnd(12, '0'), paths: [...base.keys()], taken: [...base.keys()] }),
-    read: async (path) => base.get(path) ?? null,
+    push: (changed) => step(() => Object.entries(changed).forEach(([p, c]) => (c === null ? base.delete(p) : base.set(p, c)))),
+    tree: async () => ({ commit: now(), paths: [...base.keys()], taken: [...base.keys()] }),
+    read: async (path, commit) => (earlier.get(commit) ?? base).get(path) ?? null,
     commit: async (c) => {
+      if (!branches.has(c.branch)) began.set(c.branch, new Map(base));
       const b = branches.get(c.branch) ?? new Map(base);
       c.files.forEach((f) => b.set(f.path, f.content));
       c.remove?.forEach((p) => b.delete(p));
       branches.set(c.branch, b);
       me.commits.push(c);
+      origins.set(c.branch, { from: origins.get(c.branch)?.from ?? c.from, head: headOf(c.branch) });
       return headOf(c.branch);
     },
     changes: async (branch) => {
@@ -150,14 +165,22 @@ export function fakeRepo(repo = 'tle/fees-api', files: Record<string, string> = 
       const all = [...b].filter(([p, c]) => !p.startsWith('.pipeline/') && base.get(p) !== c);
       return { head: headOf(branch), files: all.filter(([p]) => !me.closed.has(p)).map(([path, content]): CodeFile => ({ action: base.has(path) ? 'change' : 'new', path, content })), unread: all.filter(([p]) => me.closed.has(p)).map(([path]) => ({ path, secret: true })) };
     },
+    // Whoever changes a branch without a commit of FlightDeck is somebody else.
+    origin: async (branch) => (branches.has(branch) ? { from: origins.get(branch)?.from ?? now(), ours: origins.get(branch)?.head === headOf(branch) } : null),
     openPull: async (p) => `https://github.test/${repo}/pull/${[...branches.keys()].indexOf(p.branch) + 1}`,
     merge: async (branch, head) => {
       if (me.merged.includes(branch)) return;
       if (me.refuseMerge) throw me.refuseMerge;
       if (headOf(branch) !== head) throw new UpstreamError('github', 'The branch changed after it was reviewed.', 409);
-      branches.get(branch)?.forEach((c, p) => base.set(p, c));
+      const [mine, start] = [branches.get(branch) ?? new Map<string, string>(), began.get(branch) ?? new Map<string, string>()];
+      const both = [...new Set([...mine.keys(), ...start.keys()])].filter((p) => mine.get(p) !== start.get(p) && base.get(p) !== start.get(p) && base.get(p) !== mine.get(p));
+      if (both.length) throw new UpstreamError('github', `Conflict in ${both.join()}`, 405);
+      // Like git: only what the branch changed since it began, files it took away too.
+      step(() => {
+        mine.forEach((c, p) => (start.get(p) === c ? undefined : base.set(p, c)));
+        start.forEach((_, p) => (mine.has(p) ? undefined : base.delete(p)));
+      });
       me.merged.push(branch);
-      n += 1;
     },
   };
   return me;

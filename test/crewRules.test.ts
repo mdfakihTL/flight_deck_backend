@@ -268,6 +268,17 @@ describe('the link to GitHub', () => {
     expect(await host.changes('nope')).toBeNull();
   });
 
+  it('knows where a branch began, and whether anybody else worked on it', async () => {
+    const own = { commit: { message: 'feat: x\n\nMade-by: FlightDeck' } };
+    const origin = async (commits: object[], total = commits.length) =>
+      github({ 'GET /git/ref/heads/feature/x': { object: { sha: 'h1' } }, 'GET /compare/main...h1': { merge_base_commit: { sha: 'base0' }, total_commits: total, commits } }).host.origin('feature/x');
+    expect(await origin([own, own])).toEqual({ from: 'base0', ours: true });
+    expect(await origin([])).toEqual({ from: 'base0', ours: true });
+    expect(await origin([own, { commit: { message: 'fix: the total' } }, own])).toEqual({ from: 'base0', ours: false });
+    expect(await origin([own], 300)).toEqual({ from: 'base0', ours: false });
+    expect(await github({}).host.origin('nope')).toBeNull();
+  });
+
   it('writes over nobody: not over people’s commits, and not over a file it takes for new', async () => {
     const branch = { 'GET /git/ref/heads/feature/REQ-1001-S1': { object: { sha: 'old1' } }, 'GET /git/commits/old1': { message: 'fix(REQ-1001): the total' } };
     const mine = github({ ...writes, ...branch });

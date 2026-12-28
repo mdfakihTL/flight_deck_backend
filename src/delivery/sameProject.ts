@@ -24,6 +24,20 @@ export const wantedProject = (r: Pick<RequestRow, 'title' | 'facts'>): string | 
 /** A step an agent can still take: not on hold, not switched off, not given up. */
 const GOES_ON = `NOT o.on_hold AND o.agents_on AND o.attempts < ${MAX_ATTEMPTS}`;
 
+/** The request that goes first. */
+interface Ahead {
+  id: string;
+  name: string;
+  on_hold: boolean;
+  stuck: boolean;
+}
+const AHEAD = `o.id, p.name, o.on_hold, o.attempts >= ${MAX_ATTEMPTS} AS stuck`;
+/** An earlier round of it is merged. */
+const MERGED_BEFORE = (t: 'o' | 'me'): string => `EXISTS (SELECT 1 FROM delivery_code c WHERE c.request_id = ${t}.id AND c.status = 'approved')`;
+/** This round has code already, or a person builds it. */
+const HAS_CODE = (t: 'o' | 'me'): string => `(coalesce(${t}.build_way, '') = 'A' OR EXISTS (SELECT 1 FROM delivery_code c WHERE c.request_id = ${t}.id AND c.status IN ('written', 'checked', 'changes_requested') AND c.files <> '[]'::jsonb
+  AND c.id > (SELECT coalesce(max(m.id), 0) FROM delivery_code m WHERE m.request_id = ${t}.id AND m.status = 'approved')))`;
+
 /** The other requests of the same message that want a new project too, the first one first. */
 async function siblings(db: Queryable, r: Asking): Promise<Sibling[]> {
   if (wantedProject(r) === null) return [];
@@ -61,16 +75,21 @@ export async function sharedProject(db: Queryable, r: Asking): Promise<SharedPro
 /** Two jobs at once must not both start the project, or both take the next turn in it. Taken after the request's own row. */
 export const lockProjects = async (tx: Queryable): Promise<void> => void (await tx.query("SELECT pg_advisory_xact_lock(hashtext('delivery_projects'))"));
 
-/** What a request waits for before the next job of its branch step. Null: it is its turn. */
+/** The steps with a turn to wait for. */
+export const TAKES_TURNS: readonly Stage[] = ['branch', 'build'];
+
+/** What a request waits for before the next job of its branch step, or before it begins again after its merge. Null: it is its turn. */
 export async function waitsFor(db: Queryable, r: RequestRow, job: string): Promise<string | null> {
-  if (r.stage !== 'branch') return null;
-  if (job === 'home') return r.project_id === null ? waitsForAnswer(db, r) : null;
-  // It has a branch already, or cannot wait: a bug, or something urgent.
-  if (r.project_id === null || r.branch !== null || r.kind === 'bug' || r.priority === 'urgent') return null;
+  if (r.stage === 'branch' && job === 'home') return r.project_id === null ? waitsForAnswer(db, r) : null;
+  // A bug or something urgent cannot wait.
+  if (r.project_id === null || r.kind === 'bug' || r.priority === 'urgent') return null;
+  if (r.stage === 'build') return job.startsWith('code ') ? waitsAgain(db, r) : null;
+  // It has a branch already.
+  if (r.stage !== 'branch' || r.branch !== null) return null;
   // Whose code is not merged yet, or who is ahead at this step. One that has not begun and cannot go on lets others pass,
   // and so does a job whose server stopped: else the two would wait for each other for ever.
-  const { rows } = await db.query<{ id: string; name: string; on_hold: boolean; stuck: boolean }>(
-    `SELECT o.id, p.name, o.on_hold, o.attempts >= ${MAX_ATTEMPTS} AS stuck
+  const { rows } = await db.query<Ahead>(
+    `SELECT ${AHEAD}
      FROM delivery_requests o JOIN delivery_projects p ON p.id = o.project_id JOIN delivery_requests me ON me.id = $2
      WHERE o.project_id = $1 AND p.repo IS NOT NULL AND o.id <> me.id AND NOT o.merged
        AND (o.stage IN ('h3', 'build', 'h4', 'test')
@@ -80,7 +99,28 @@ export async function waitsFor(db: Queryable, r: RequestRow, job: string): Promi
      ORDER BY (o.stage = 'branch'), o.created_at, o.id LIMIT 1`,
     [r.project_id, r.id, STALE_JOB_MS],
   );
-  const first = rows[0];
+  return turnAfter(rows[0]);
+}
+
+/** Sent back after its merge, it is built from the project’s code as it is now: whoever is at work there goes first. */
+async function waitsAgain(db: Queryable, r: RequestRow): Promise<string | null> {
+  // Of two that were both sent back the older one begins. One that has written nothing and cannot go on lets others pass:
+  // nobody waits for somebody who waits for them.
+  const { rows } = await db.query<Ahead>(
+    `SELECT ${AHEAD}
+     FROM delivery_requests o JOIN delivery_projects p ON p.id = o.project_id JOIN delivery_requests me ON me.id = $2
+     WHERE ${MERGED_BEFORE('me')} AND NOT ${HAS_CODE('me')} AND o.project_id = $1 AND p.repo IS NOT NULL AND o.id <> me.id AND NOT o.merged
+       AND (o.stage IN ('h4', 'test')
+         OR (o.stage = 'branch' AND ((o.branch IS NOT NULL AND ${GOES_ON}) OR (o.busy_since > now() - make_interval(secs => $3::double precision / 1000) AND o.facts->'done' @> '["home"]'::jsonb)))
+         OR (o.stage IN ('h3', 'build') AND (${HAS_CODE('o')} OR o.busy_since > now() - make_interval(secs => $3::double precision / 1000)
+           OR (${GOES_ON} AND (NOT ${MERGED_BEFORE('o')} OR (o.created_at, o.id) < (me.created_at, me.id))))))
+     ORDER BY o.created_at, o.id LIMIT 1`,
+    [r.project_id, r.id, STALE_JOB_MS],
+  );
+  return turnAfter(rows[0]);
+}
+
+function turnAfter(first: Ahead | undefined): string | null {
   if (!first) return null;
   if (first.on_hold || first.stuck) return `Waits for ${first.id}, which is ${first.on_hold ? 'on hold' : 'stuck'} in the same project, “${first.name}”. When that is resumed and merged, or stopped, this one goes on.`;
   return `Waits for ${first.id}, which is being built in the same project, “${first.name}”. When that is merged, this one starts from its code.`;
@@ -98,8 +138,8 @@ async function waitsForAnswer(db: Queryable, r: RequestRow): Promise<string | nu
 /** Who says that it waits for this one. They are looked at again as soon as it moves. */
 export async function followersOf(db: Queryable, id: string): Promise<string[]> {
   const { rows } = await db.query<{ id: string }>(
-    "SELECT id FROM delivery_requests WHERE stage = 'branch' AND NOT on_hold AND busy_since IS NULL AND (last_error LIKE 'Waits for the answer on ' || $1 || ':%' OR last_error LIKE 'Waits for ' || $1 || ',%') ORDER BY created_at, id",
-    [id],
+    "SELECT id FROM delivery_requests WHERE stage = ANY($2::text[]) AND NOT on_hold AND busy_since IS NULL AND (last_error LIKE 'Waits for the answer on ' || $1 || ':%' OR last_error LIKE 'Waits for ' || $1 || ',%') ORDER BY created_at, id",
+    [id, [...TAKES_TURNS]],
   );
   return rows.map((r) => r.id);
 }

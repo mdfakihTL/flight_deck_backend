@@ -1,8 +1,8 @@
 import type { Queryable } from '../../db/db.js';
-import { HOME_NAME, PACK_FOLDER, type CodeHost } from '../codeHost.js';
+import { HOME_NAME, PACK_FOLDER, type CodeHost, type Tree } from '../codeHost.js';
 import { Refused } from '../deliveryRules.js';
 import { askCode, dueCode, listCode, saveCode, type CodeRow } from '../codeRepo.js';
-import { pickFiles, readBack, selfDiff, writeCode, type CodeFile, type LastVersion, type RepoView } from '../coder.js';
+import { pickFiles, readBack, selfDiff, writeCode, type CodeFile, type RepoView } from '../coder.js';
 import { patchRequest, updateStory, type DocRow, type RequestRow, type StoryRow } from '../deliveryRepo.js';
 import { packText, scanChange, scanText, scanWords, seriousOf, writeContextPack, writeSchematic } from '../devops.js';
 import { ask, branchName, enter, fixesOf, isDone, withDone } from '../moves.js';
@@ -15,10 +15,11 @@ import { agentSays, FREE, plural } from '../say.js';
 import { BLIND, codeText } from '../tester.js';
 import { bullets } from '../words.js';
 import { makeDoc, newest, type Apply, type Job, type JobInput } from './job.js';
+import { branchInstead, onNewBranch, overtaken, startOver } from './overtaken.js';
+import { builtFiles, droppedFiles, lastVersion, live, mergedRounds } from './versions.js';
 
 /** From an approved spec to a pull request: the project's home, the branch with its spec pack, the code, the scan. */
 
-const live = (stories: readonly StoryRow[]): StoryRow[] => stories.filter((s) => s.status !== 'removed');
 const specOf = (docs: readonly DocRow[]): string => newest(docs, 'spec')?.body ?? '';
 
 // ------------------------------------------------------------------ branch: where the code lives
@@ -165,32 +166,6 @@ export const READBACK: Job = { name: 'readback', agent: 'coding', starts: 'Readi
 /** At most this many files are simply given. */
 const SMALL = 6;
 
-/** What is not in the repository yet: of each story, the versions after the newest one that was merged. Oldest first, as listCode gives them. */
-const sinceMerge = (all: readonly CodeRow[]): CodeRow[] => all.filter((c, n) => !all.slice(n).some((x) => x.story_ref === c.story_ref && x.status === 'approved'));
-
-/** The newest code of a story that still counts. What was merged is in the repository. */
-const standing = (all: readonly CodeRow[], ref: string): CodeRow | undefined => sinceMerge(all).filter((c) => c.story_ref === ref && c.files.length > 0 && c.status !== 'stopped').at(-1);
-
-/** The code as it stands: the newest of each story, and of a file two of them wrote, the one written last. */
-export function builtFiles(all: readonly CodeRow[], stories: readonly StoryRow[]): CodeFile[] {
-  const newestOf = new Set(live(stories).map((s) => standing(all, s.ref)?.id));
-  const files = new Map<string, CodeFile>();
-  for (const c of all.filter((x) => newestOf.has(x.id))) {
-    for (const f of c.files) files.set(f.path, files.get(f.path)?.action === 'new' ? { ...f, action: 'new' } : f);
-  }
-  return [...files.values()];
-}
-
-/** New files of an earlier version that nobody has any more: they leave the branch too. A file of the project never does. */
-const droppedFiles = (all: readonly CodeRow[], files: readonly CodeFile[]): string[] =>
-  [...new Set(sinceMerge(all).flatMap((c) => c.files.filter((f) => f.action === 'new').map((f) => f.path)))].filter((p) => !files.some((f) => f.path === p));
-
-/** The rounds of a story that are merged, oldest first. */
-const mergedRounds = (all: readonly CodeRow[], ref: string): CodeRow[] => all.filter((c) => c.story_ref === ref && c.status === 'approved' && c.files.length > 0);
-/** Which test stands for which criterion, by the newest merged round that says so. */
-const mergedCovers = (rounds: readonly CodeRow[]): LastVersion['covers'] =>
-  rounds.reduce<LastVersion['covers']>((covers, c) => [...covers.filter((x) => !c.covers.some((n) => n.criterion === x.criterion)), ...c.covers], []);
-
 /** The tests those rounds wrote, as they are now: with what this round did to them on top. */
 async function mergedTests(i: JobInput, rounds: readonly CodeRow[], built: readonly CodeFile[], commit: string): Promise<CodeFile[]> {
   const paths = [...new Set(rounds.flatMap((c) => c.files.map((f) => f.path)))].filter(isTestFile);
@@ -201,23 +176,11 @@ async function mergedTests(i: JobInput, rounds: readonly CodeRow[], built: reado
   return found.flat();
 }
 
-/** What another round starts from: the files of the story's last version, as they stand after what others did to them. After a merge there are none, only what its tests stand for. */
-export function lastVersion(all: readonly CodeRow[], c: Pick<CodeRow, 'story_ref' | 'feedback'>, built: readonly CodeFile[]): LastVersion | null {
-  if (!c.feedback) return null;
-  const covers = mergedCovers(mergedRounds(all, c.story_ref));
-  const was = standing(all, c.story_ref);
-  if (!was) return covers.length ? { files: [], covers, packages: [] } : null;
-  return {
-    files: was.files.map((f) => ({ ...f, content: built.find((b) => b.path === f.path)?.content ?? f.content })),
-    covers: [...covers.filter((x) => !was.covers.some((n) => n.criterion === x.criterion)), ...was.covers], packages: was.packages,
-  };
-}
-
 /** What the agent may read and replace: the repository, with what was already written for earlier stories on top. */
-async function viewFor(i: JobInput, story: StoryRow, built: readonly CodeFile[]): Promise<{ repo: RepoView | null; commit: string }> {
+async function viewFor(i: JobInput, story: StoryRow, built: readonly CodeFile[], at: Tree | null): Promise<{ repo: RepoView | null; commit: string }> {
   const { host } = i;
-  if (!host) return { repo: built.length ? { paths: new Set(built.map((f) => f.path)), read: built } : null, commit: '' };
-  const { commit, paths, taken } = await host.tree();
+  if (!host || !at) return { repo: built.length ? { paths: new Set(built.map((f) => f.path)), read: built } : null, commit: '' };
+  const { commit, paths, taken } = at;
   // A small repository is read whole; in a bigger one the agent says what it wants to see first.
   const wanted = paths.length <= SMALL ? paths : (await pickFiles(i.chat, story, paths, i.got)).value;
   const read: CodeFile[] = [];
@@ -234,9 +197,12 @@ async function code(i: JobInput, c: CodeRow): Promise<Apply> {
   const story = got.stories.find((s) => s.ref === c.story_ref);
   if (!story) throw new Error(`no story ${c.story_ref}`);
   const all = await listCode(i.db, r.id);
+  const at = (await i.host?.tree()) ?? null;
+  const late = at ? await overtaken(i, all, at) : null;
+  if (late) return startOver(all, late);
   const built = builtFiles(all, got.stories);
   i.lay(built);
-  const { repo, commit } = await viewFor(i, story, built);
+  const { repo, commit } = await viewFor(i, story, built, at);
   const { value: v } = await writeCode(i.chat, {
     story, repo, architecture: specOf(got.docs) || null, summary: r.analysis?.summary ?? r.title, rules: r.analysis?.rules ?? [], feedback: c.feedback,
     last: lastVersion(all, c, built), merged: c.feedback ? await mergedTests(i, mergedRounds(all, c.story_ref), built, commit) : [], shared: got, opened: i.opened,
@@ -269,6 +235,9 @@ async function publish(i: JobInput): Promise<Apply> {
   // Built by hand, or the branch moved after the review: then what is on the branch is what counts.
   const byHand = r.build_way === 'A' || r.facts.reread === true;
   const codes = await listCode(i.db, r.id);
+  const at = host && r.branch ? await host.tree() : null;
+  const late = at && !byHand ? await overtaken(i, codes, at) : null;
+  if (late) return startOver(codes, late);
   const pushed = byHand && host && r.branch ? await host.changes(r.branch) : null;
   const unread = pushed?.unread ?? [];
   if (byHand && host && !pushed?.files.length && unread.length === 0) {
@@ -282,16 +251,19 @@ async function publish(i: JobInput): Promise<Apply> {
   const scan = files.length || unread.length ? await scanChange(i.chat, files, unread) : null;
   const self = !byHand && files.length ? (await selfDiff(i.chat, files, pack)).value : null;
   const own = host !== undefined && i.project?.repo === host.repo;
+  const fresh = host && r.branch && at && !byHand ? await branchInstead(host, r.branch, [...files.map((f) => f.path), ...droppedFiles(codes, files)], at) : null;
+  const onBranch = fresh ?? r.branch;
   let url: string | null = null;
   let head: string | undefined;
-  if (host && r.branch) {
-    const at = await host.tree();
+  if (host && onBranch && at) {
     // The spec pack was for the builder: it never goes into the project.
-    const remove = [...packFiles(r.id, got.docs, live(got.stories), pack).map((f) => f.path), ...(byHand ? [] : droppedFiles(codes, files))];
-    head = await host.commit({ ...(pushed ? { onto: pushed.head } : {}), branch: r.branch, from: at.commit, message: `${r.kind === 'bug' || r.rework_count ? 'fix' : 'feat'}(${r.id}): ${r.title}`.slice(0, 200), files: byHand ? [] : files, remove });
-    url = await host.openPull({ branch: r.branch, title: `${r.id}: ${r.title}`, body: pullBody(r, got.stories, codes, own), draft: !own });
+    const remove = [...packFiles(r.id, got.docs, live(got.stories), pack).map((f) => f.path), ...(byHand ? [] : droppedFiles(codes, files, at.taken))];
+    head = await host.commit({ ...(pushed ? { onto: pushed.head } : {}), branch: onBranch, from: at.commit, message: `${r.kind === 'bug' || r.rework_count ? 'fix' : 'feat'}(${r.id}): ${r.title}`.slice(0, 200), files: byHand ? [] : files, remove });
+    url = await host.openPull({ branch: onBranch, title: `${r.id}: ${r.title}`, body: pullBody(r, got.stories, codes, own), draft: !own });
   }
-  return async (tx, now) => {
+  return async (tx, seen) => {
+    const now = { ...seen, branch: onBranch };
+    if (fresh) await agentSays(tx, now, 'devops', 'NOTE', `Others changed files of this work after its branch was made. ${onNewBranch(fresh, seen.pull_url)}`, { kind: 'new_branch', tellJira: true });
     if (byHand) {
       for (const s of live(got.stories)) {
         await askCode(tx, { requestId: now.id, ref: s.ref, feedback: '', askedBy: null, askedByName: now.builder ?? 'a developer', autoRound: 0 });
@@ -310,7 +282,7 @@ async function publish(i: JobInput): Promise<Apply> {
     await agentSays(tx, now, byHand ? 'devops' : 'coding', 'DONE', `${byHand ? `Read what ${host ? 'was pushed' : 'was built'}` : 'The build is done'}: ${lines}.${url ? ` The pull request is open: ${url}` : host ? '' : ' No repository is connected, so the files stay in FlightDeck, and they were written without seeing the project’s code.'}`, { kind: 'built', tellJira: true, data: { url }, feed: { tone: 'agent', text: `${now.id} is built and waits for a review.` } });
     if (scan) await agentSays(tx, now, 'devops', 'NOTE', scanWords(scan), { kind: 'scanned' });
     const { reread: _, ...facts } = now.facts;
-    await enter(tx, now, 'h4', { pull_url: url, facts: { ...facts, unread: unread.map((u) => u.path), serious: scan ? seriousOf(scan) : [], ...(head ? { head } : {}) } });
+    await enter(tx, now, 'h4', { branch: onBranch, pull_url: url, facts: { ...facts, unread: unread.map((u) => u.path), serious: scan ? seriousOf(scan) : [], ...(head ? { head } : {}) } });
   };
 }
 

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { CodeRow } from '../src/delivery/codeRepo.js';
 import { codeProblems, onTop, writeCode, type CodeChange, type CodeFile, type CodeInputs } from '../src/delivery/coder.js';
 import type { StoryRow } from '../src/delivery/deliveryRepo.js';
-import { builtFiles, lastVersion } from '../src/delivery/jobs/build.js';
+import { builtFiles, droppedFiles, lastVersion } from '../src/delivery/jobs/versions.js';
 import { runnersFor, type ToolSources } from '../src/delivery/tools/runners.js';
 import type { OpenWebUIClient } from '../src/radar/openWebUI.js';
 import { checkReply, codeReply, fakeChat, fakeRepo } from './deliveryFakes.js';
@@ -70,6 +70,9 @@ describe('another round of a story', () => {
     const rows = [row(1, 'S1', [file('src/list.ts', 'one')]), row(2, 'S2', [file('src/list.ts', 'two', 'change')]), row(3, 'S1', [file('src/list.ts', 'three')], { version: 2 })];
     expect(builtFiles(rows, [story('S1'), story('S2')])).toEqual([file('src/list.ts', 'three', 'new')]);
     expect(builtFiles(rows.slice(0, 2), [story('S1'), story('S2')])).toEqual([file('src/list.ts', 'two', 'new')]);
+    // An old file nobody has any more leaves the branch, unless the project has a file there: then it is not ours.
+    const old = [row(1, 'S1', [file('src/old.ts', 'a', 'new'), file('package.json', '{}', 'new')], { status: 'stopped' }), row(2, 'S1', [file('src/a.ts', 'b', 'new')])];
+    expect(droppedFiles(old, [file('src/a.ts', 'b', 'new')], ['README.md', 'package.json'])).toEqual(['src/old.ts']);
     expect(builtFiles([row(1, 'S1', [file('x', 'y')], { status: 'approved' }), row(2, 'S2', [file('z', 'y')], { status: 'stopped' })], [story('S1'), story('S2')])).toEqual([]);
   });
 

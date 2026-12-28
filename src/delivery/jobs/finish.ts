@@ -9,7 +9,7 @@ import { notesText, releasePlanText, writeNotes, writeReleasePlan } from '../dev
 import { ask, enter, isDone, sendBack, withDone } from '../moves.js';
 import { agentSays, FREE, plural } from '../say.js';
 import { checkCode, feedbackFrom, guideText, reportText, TestPlanSchema, writeGuide, type StoryCheck, type TestCase, type TestPlan } from '../tester.js';
-import { builtFiles } from './build.js';
+import { builtFiles } from './versions.js';
 import { makeDoc, newest, nextVersion, type Apply, type Job, type JobInput } from './job.js';
 
 /** After the review: merge, check against the hidden tests, the guide for UAT, and the release. */

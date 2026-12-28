@@ -75,6 +75,11 @@ export async function saveCode(db: Queryable, id: string, c: Pick<CodeRow, 'summ
   );
 }
 
+/** Versions that do not count any more: the story is written again from the start. */
+export async function setAside(db: Queryable, ids: readonly string[]): Promise<void> {
+  await db.query("UPDATE delivery_code SET status = 'stopped' WHERE id = ANY($1::bigint[])", [[...ids]]);
+}
+
 export async function saveCheck(db: Queryable, id: string, status: 'checked' | 'changes_requested', c: { verdict: Verdict; findings: Findings; results: readonly TestResult[] }): Promise<void> {
   await db.query('UPDATE delivery_code SET status = $2, verdict = $3, findings = $4::jsonb, hidden_results = $5::jsonb, checked_at = now() WHERE id = $1', [id, status, c.verdict, JSON.stringify(c.findings), JSON.stringify(c.results)]);
 }

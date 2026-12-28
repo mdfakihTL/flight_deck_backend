@@ -1,9 +1,9 @@
 import {
-  CodeCommitClient, CreateBranchCommand, CreateCommitCommand, CreatePullRequestCommand, CreateRepositoryCommand, GetBranchCommand, GetCommitCommand, GetDifferencesCommand, GetFileCommand,
+  type Commit, CodeCommitClient, CreateBranchCommand, CreateCommitCommand, CreatePullRequestCommand, CreateRepositoryCommand, GetBranchCommand, GetCommitCommand, GetDifferencesCommand, GetFileCommand,
   GetMergeConflictsCommand, GetPullRequestCommand, GetRepositoryCommand, ListPullRequestsCommand, MergePullRequestByThreeWayCommand,
 } from '@aws-sdk/client-codecommit';
 import { UpstreamError } from '../radar/upstream.js';
-import { asText, assertFree, assertOurs, MAX_CHANGED_FILES, MAX_FILE_BYTES, nameTaken, PACK_FOLDER, readable, signed, sortChanges, type CodeHome, type CodeHost, type NewRepository } from './codeHost.js';
+import { asText, assertFree, assertOurs, isSigned, MAX_CHANGED_FILES, MAX_FILE_BYTES, nameTaken, PACK_FOLDER, readable, signed, sortChanges, type CodeHome, type CodeHost, type NewRepository } from './codeHost.js';
 
 /**
  * TLE's in-house AWS as a home for code: CodeCommit in India. The login is AWS's own chain (a role on the server,
@@ -22,6 +22,7 @@ export const AWS_BASE_BRANCH = 'dev';
 const OTHER_BRANCHES = ['uat', AWS_BASE_BRANCH] as const;
 const MAX_PAGES = 100;
 const MAX_OPEN_PULLS = 200;
+const MAX_OWN_COMMITS = 50;
 /** What CodeCommit takes. The commit has room for the whole text. */
 const MAX_TITLE = 100;
 const MAX_DESCRIPTION = 1_000;
@@ -90,9 +91,12 @@ export function createCodeCommitHost(cfg: { repo: string; baseBranch: string; re
     return !f?.fileContent || f.fileContent.length > MAX_FILE_BYTES ? null : asText(path, f.fileContent);
   };
 
+  /** The newest commit that this one shares with the base branch. */
+  const baseOf = async (head: string): Promise<string> =>
+    (await asked(aws.send(new GetMergeConflictsCommand({ repositoryName, destinationCommitSpecifier: cfg.baseBranch, sourceCommitSpecifier: head, mergeOption: 'THREE_WAY_MERGE' })))).baseCommitId ?? '';
+
   /** The branch was made, and then nothing came on it: a push that broke halfway. All it has is in the base branch too. */
-  const isOnlyBase = async (head: string): Promise<boolean> =>
-    (await asked(aws.send(new GetMergeConflictsCommand({ repositoryName, destinationCommitSpecifier: cfg.baseBranch, sourceCommitSpecifier: head, mergeOption: 'THREE_WAY_MERGE' })))).baseCommitId === head;
+  const isOnlyBase = async (head: string): Promise<boolean> => (await baseOf(head)) === head;
 
   return {
     home: 'aws',
@@ -128,6 +132,19 @@ export function createCodeCommitHost(cfg: { repo: string; baseBranch: string; re
       const { baseCommitId: beforeCommitSpecifier } = await asked(aws.send(new GetMergeConflictsCommand({ repositoryName, destinationCommitSpecifier: cfg.baseBranch, sourceCommitSpecifier: head, mergeOption: 'THREE_WAY_MERGE' })));
       const files = (await differencesOf({ beforeCommitSpecifier, afterCommitSpecifier: head })).filter((f) => !f.path.startsWith(PACK_FOLDER));
       return sortChanges(head, await Promise.all(files.map(async (f, n) => ({ path: f.path, added: f.added, bytes: n < MAX_CHANGED_FILES ? ((await fileAt(f.path, head))?.fileContent ?? null) : null }))));
+    },
+    async origin(branch) {
+      const head = await headOf(branch);
+      if (!head) return null;
+      const from = await baseOf(head);
+      let at: string | undefined = head;
+      for (let n = 0; at && at !== from; n += 1) {
+        const commit: Commit | undefined = n < MAX_OWN_COMMITS ? (await asked(aws.send(new GetCommitCommand({ repositoryName, commitId: at })))).commit : undefined;
+        // Somebody's commit or merge, or more commits than FlightDeck makes on a branch.
+        if (!commit || !isSigned(commit.message ?? '') || commit.parents?.length !== 1) return { from, ours: false };
+        [at] = commit.parents;
+      }
+      return { from, ours: true };
     },
     async openPull(p) {
       const id = (await openPullOf(p.branch)) ?? (await asked(aws.send(new CreatePullRequestCommand({

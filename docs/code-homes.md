@@ -28,8 +28,16 @@ the project:
 - **They are built one after the other.** The next one gets its branch when the one before is merged at H4, stopped or
   closed, so it starts from that code. Until then it says “Waits for REQ-…, which is being built in the same project”.
   Nobody has to press anything: it goes on by itself.
+- **One that is sent back after its merge waits too**, before the first line of its fix is written: another request may be
+  in the middle of its build. Of two that were both sent back, the older one goes first. A hand-built one never waits.
 - A bug, or a request with the priority *urgent*, does not wait. One that is on hold and has no branch yet lets the others
   pass. If the one that is being built is on hold or stuck, the others wait: resume it or stop it.
+- **Nobody’s merged work is taken back.** Agents write whole files. Before FlightDeck writes or publishes code, it compares
+  each file with the project as it is now. If somebody changed one of them since, the story is written again from the new
+  code, and the case file says which files and which stories. If the branch began before that change, the work goes on in a
+  new branch with `-r2` at the end, and the old pull request can be closed. A branch with a commit of a person on it is
+  left as it is: it stays, and git compares it at the merge. A file that is in the project is never deleted because an
+  agent’s earlier version had one of the same name.
 - **When the names differ** (the agents called one `desk-flow` and the other `desk-booking`), the tech lead is asked whether
   it is the same project.
 

@@ -1,5 +1,5 @@
 import { isTimeout, readCapped, UpstreamError, type Fetch } from '../radar/upstream.js';
-import { asText, assertFree, assertOurs, MAX_CHANGED_FILES, MAX_FILE_BYTES, nameTaken, PACK_FOLDER, readable, signed, sortChanges, type CodeHome, type CodeHost, type MadeRepository, type NewRepository } from './codeHost.js';
+import { asText, assertFree, assertOurs, isSigned, MAX_CHANGED_FILES, MAX_FILE_BYTES, nameTaken, PACK_FOLDER, readable, signed, sortChanges, type CodeHome, type CodeHost, type MadeRepository, type NewRepository } from './codeHost.js';
 
 /** GitHub as a home for code, through its API. A change arrives as a branch and a pull request. */
 
@@ -122,6 +122,14 @@ export function createGitHubHost(cfg: { repo: string; token: string; baseBranch:
         // Over a megabyte GitHub sends no content: then nobody has read it.
         return { path, added: f.status === 'added', bytes: there.type === 'file' && str(there.content) ? Buffer.from(str(there.content), 'base64') : null };
       })));
+    },
+    async origin(branch) {
+      const head = await headOf(branch);
+      if (!head) return null;
+      const c = obj(await call('GET', `/compare/${pathIn(cfg.baseBranch)}...${head}`));
+      const commits = arr(c.commits).map(obj);
+      // GitHub lists a limited number of commits: what it leaves out may be anybody's.
+      return { from: str(obj(c.merge_base_commit).sha), ours: Number(c.total_commits ?? 0) === commits.length && commits.every((x) => isSigned(str(obj(x.commit).message))) };
     },
     async openPull(p) {
       const open = await openPullOf(p.branch);

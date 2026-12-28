@@ -42,17 +42,36 @@ export interface OnBranch {
   unread: { path: string; secret: boolean }[];
 }
 
+/** The base branch at one moment. */
+export interface Tree {
+  commit: string;
+  /** What agents may read. */
+  paths: string[];
+  /** Every path there is. */
+  taken: string[];
+}
+
+/** How a branch came about. */
+export interface Origin {
+  /** The commit of the base branch it stands on. */
+  from: string;
+  /** Every commit on it is FlightDeck's own. */
+  ours: boolean;
+}
+
 /** One repository. */
 export interface CodeHost {
   readonly home: HomeId;
   readonly repo: string;
   /** The base branch now: its commit, the files the agent may read, and every path that is taken. */
-  tree: () => Promise<{ commit: string; paths: string[]; taken: string[] }>;
+  tree: () => Promise<Tree>;
   read: (path: string, commit: string) => Promise<string | null>;
   /** Puts a commit on the branch and gives its new head. Refuses to write over a file it takes for new, and over what people did there. */
   commit: (c: BranchCommit) => Promise<string>;
   /** Null when there is no such branch. */
   changes: (branch: string) => Promise<OnBranch | null>;
+  /** Null when there is no such branch. */
+  origin: (branch: string) => Promise<Origin | null>;
   /** Opens the pull request, or gives the one that is open. */
   openPull: (p: PullText) => Promise<string>;
   /**
@@ -120,11 +139,12 @@ export const MAX_CHANGED_FILES = 40;
 /** At the end of every commit of FlightDeck's. People's commits do not carry it, however they start. */
 const OWN = 'Made-by: FlightDeck';
 export const signed = (message: string): string => `${message}\n\n${OWN}`;
+export const isSigned = (message: string): boolean => message.trimEnd().endsWith(OWN);
 
 /** The branch is where it was read, and its last commit is FlightDeck's own. Taking the spec pack away harms nobody's work. */
 export function assertOurs(head: string, last: string, c: BranchCommit): void {
   if (c.onto !== undefined && head !== c.onto) throw new Refused('stale', `Somebody pushed to ${c.branch} while it was being read. It is read again.`);
-  if (c.files.length === 0 || last.trimEnd().endsWith(OWN)) return;
+  if (c.files.length === 0 || isSigned(last)) return;
   throw new Refused('stale', `People have worked on the branch ${c.branch} since. FlightDeck does not write over that: take the build choice back and choose “I’ll build it”.`);
 }
 

@@ -68,6 +68,20 @@ describe('in-house AWS as a home for code', () => {
     await expect(propose(host, change(commit, [file('src/a.ts', 'three')]))).rejects.toThrow(/People have worked on the branch/);
   });
 
+  it('knows where a branch began, and whether anybody else worked on it', async () => {
+    await home().make(NEW);
+    const host = home().open('visitor-log', 'dev');
+    const { commit } = await host.tree();
+    expect(await host.origin('feature/REQ-1001-S1')).toBeNull();
+    for (const text of ['one', 'two']) await host.commit(change(commit, [file('src/a.ts', text)]));
+    cc.commit('visitor-log', 'dev', 'merged by others', { 'src/b.ts': 'b' });
+    expect(await host.origin('feature/REQ-1001-S1')).toEqual({ from: commit, ours: true });
+    cc.commit('visitor-log', 'feature/REQ-1001-S1', 'fix(REQ-1001): the total', { 'src/a.ts': 'by a person' });
+    // FlightDeck takes the spec pack away on top of it: their commit is still there.
+    await host.commit({ ...change(commit, []), remove: ['README.md'] });
+    expect(await host.origin('feature/REQ-1001-S1')).toEqual({ from: commit, ours: false });
+  });
+
   it('keeps to what AWS takes for a pull request', async () => {
     await home().make(NEW);
     const host = home().open('visitor-log', 'dev');
