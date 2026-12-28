@@ -4,11 +4,11 @@ import { Refused } from '../deliveryRules.js';
 import { askCode, dueCode, listCode, saveCode, type CodeRow } from '../codeRepo.js';
 import { pickFiles, readBack, selfDiff, writeCode, type CodeFile, type LastVersion, type RepoView } from '../coder.js';
 import { patchRequest, updateStory, type DocRow, type RequestRow, type StoryRow } from '../deliveryRepo.js';
-import { packText, scanChange, scanText, scanWords, writeContextPack, writeSchematic } from '../devops.js';
+import { packText, scanChange, scanText, scanWords, seriousOf, writeContextPack, writeSchematic } from '../devops.js';
 import { ask, branchName, enter, fixesOf, isDone, withDone } from '../moves.js';
 import { addNote, insertProject, madeProjects, markMade, type ProjectRow } from '../projectRepo.js';
 import { CODE_HOME, homePicked, homeQuestion, projectNamed, samePicked, toProjectName } from '../projects.js';
-import { isPackageList } from '../repoRules.js';
+import { isPackageList, isTestFile } from '../repoRules.js';
 import { reachable } from '../repository.js';
 import { lockProjects, projectCalled, sharedProject, waitsFor } from '../sameProject.js';
 import { agentSays, FREE, plural } from '../say.js';
@@ -165,8 +165,11 @@ export const READBACK: Job = { name: 'readback', agent: 'coding', starts: 'Readi
 /** At most this many files are simply given. */
 const SMALL = 6;
 
+/** What is not in the repository yet: of each story, the versions after the newest one that was merged. Oldest first, as listCode gives them. */
+const sinceMerge = (all: readonly CodeRow[]): CodeRow[] => all.filter((c, n) => !all.slice(n).some((x) => x.story_ref === c.story_ref && x.status === 'approved'));
+
 /** The newest code of a story that still counts. What was merged is in the repository. */
-const standing = (all: readonly CodeRow[], ref: string): CodeRow | undefined => all.filter((c) => c.story_ref === ref && c.files.length > 0 && c.status !== 'stopped' && c.status !== 'approved').at(-1);
+const standing = (all: readonly CodeRow[], ref: string): CodeRow | undefined => sinceMerge(all).filter((c) => c.story_ref === ref && c.files.length > 0 && c.status !== 'stopped').at(-1);
 
 /** The code as it stands: the newest of each story, and of a file two of them wrote, the one written last. */
 export function builtFiles(all: readonly CodeRow[], stories: readonly StoryRow[]): CodeFile[] {
@@ -180,12 +183,34 @@ export function builtFiles(all: readonly CodeRow[], stories: readonly StoryRow[]
 
 /** New files of an earlier version that nobody has any more: they leave the branch too. A file of the project never does. */
 const droppedFiles = (all: readonly CodeRow[], files: readonly CodeFile[]): string[] =>
-  [...new Set(all.filter((c) => c.status !== 'approved').flatMap((c) => c.files.filter((f) => f.action === 'new').map((f) => f.path)))].filter((p) => !files.some((f) => f.path === p));
+  [...new Set(sinceMerge(all).flatMap((c) => c.files.filter((f) => f.action === 'new').map((f) => f.path)))].filter((p) => !files.some((f) => f.path === p));
 
-/** What another round starts from: the files of the story's last version, as they stand after what others did to them. */
+/** The rounds of a story that are merged, oldest first. */
+const mergedRounds = (all: readonly CodeRow[], ref: string): CodeRow[] => all.filter((c) => c.story_ref === ref && c.status === 'approved' && c.files.length > 0);
+/** Which test stands for which criterion, by the newest merged round that says so. */
+const mergedCovers = (rounds: readonly CodeRow[]): LastVersion['covers'] =>
+  rounds.reduce<LastVersion['covers']>((covers, c) => [...covers.filter((x) => !c.covers.some((n) => n.criterion === x.criterion)), ...c.covers], []);
+
+/** The tests those rounds wrote, as they are now: with what this round did to them on top. */
+async function mergedTests(i: JobInput, rounds: readonly CodeRow[], built: readonly CodeFile[], commit: string): Promise<CodeFile[]> {
+  const paths = [...new Set(rounds.flatMap((c) => c.files.map((f) => f.path)))].filter(isTestFile);
+  const found = await Promise.all(paths.map(async (path): Promise<CodeFile[]> => {
+    const content = built.find((f) => f.path === path)?.content ?? (await i.host?.read(path, commit)) ?? null;
+    return content === null ? [] : [{ action: 'change', path, content }];
+  }));
+  return found.flat();
+}
+
+/** What another round starts from: the files of the story's last version, as they stand after what others did to them. After a merge there are none, only what its tests stand for. */
 export function lastVersion(all: readonly CodeRow[], c: Pick<CodeRow, 'story_ref' | 'feedback'>, built: readonly CodeFile[]): LastVersion | null {
-  const was = c.feedback ? standing(all, c.story_ref) : undefined;
-  return was ? { files: was.files.map((f) => ({ ...f, content: built.find((b) => b.path === f.path)?.content ?? f.content })), covers: was.covers, packages: was.packages } : null;
+  if (!c.feedback) return null;
+  const covers = mergedCovers(mergedRounds(all, c.story_ref));
+  const was = standing(all, c.story_ref);
+  if (!was) return covers.length ? { files: [], covers, packages: [] } : null;
+  return {
+    files: was.files.map((f) => ({ ...f, content: built.find((b) => b.path === f.path)?.content ?? f.content })),
+    covers: [...covers.filter((x) => !was.covers.some((n) => n.criterion === x.criterion)), ...was.covers], packages: was.packages,
+  };
 }
 
 /** What the agent may read and replace: the repository, with what was already written for earlier stories on top. */
@@ -214,7 +239,7 @@ async function code(i: JobInput, c: CodeRow): Promise<Apply> {
   const { repo, commit } = await viewFor(i, story, built);
   const { value: v } = await writeCode(i.chat, {
     story, repo, architecture: specOf(got.docs) || null, summary: r.analysis?.summary ?? r.title, rules: r.analysis?.rules ?? [], feedback: c.feedback,
-    last: lastVersion(all, c, built), shared: got, opened: i.opened,
+    last: lastVersion(all, c, built), merged: c.feedback ? await mergedTests(i, mergedRounds(all, c.story_ref), built, commit) : [], shared: got, opened: i.opened,
   });
   return async (tx, now) => {
     const { rows } = await tx.query<{ status: string }>('SELECT status FROM delivery_code WHERE id = $1', [c.id]);
@@ -285,7 +310,7 @@ async function publish(i: JobInput): Promise<Apply> {
     await agentSays(tx, now, byHand ? 'devops' : 'coding', 'DONE', `${byHand ? `Read what ${host ? 'was pushed' : 'was built'}` : 'The build is done'}: ${lines}.${url ? ` The pull request is open: ${url}` : host ? '' : ' No repository is connected, so the files stay in FlightDeck, and they were written without seeing the project’s code.'}`, { kind: 'built', tellJira: true, data: { url }, feed: { tone: 'agent', text: `${now.id} is built and waits for a review.` } });
     if (scan) await agentSays(tx, now, 'devops', 'NOTE', scanWords(scan), { kind: 'scanned' });
     const { reread: _, ...facts } = now.facts;
-    await enter(tx, now, 'h4', { pull_url: url, facts: { ...facts, unread: unread.map((u) => u.path), ...(head ? { head } : {}) } });
+    await enter(tx, now, 'h4', { pull_url: url, facts: { ...facts, unread: unread.map((u) => u.path), serious: scan ? seriousOf(scan) : [], ...(head ? { head } : {}) } });
   };
 }
 

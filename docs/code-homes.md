@@ -14,7 +14,7 @@ its code should live, makes the repository there, pushes approved code to it, an
 4. **The story branch** is made, for example `feature/req-1001-visitor-log`, with the spec pack in `.pipeline/`. The hidden
    tests are never in it.
 5. **After the build** the code is on that branch, the spec pack is gone from it, and a pull request is open.
-6. **When the reviewer approves at H4**, FlightDeck merges the pull request in a repository **it made**. In a repository of
+6. **When the reviewer approves at H4** (with a reason, if the security reading still has serious findings), FlightDeck merges the pull request in a repository **it made**. In a repository of
    the team’s it never merges: the pull request stays a draft, and the developer says when it is merged.
 7. **Every agent reads the project’s record before its next job**: where the code is, and what was pushed when. A later
    request about the same project works in the same repository.

@@ -3,6 +3,13 @@ import type { ContextPack } from './devops.js';
 import type { Research } from './research.js';
 import type { Readiness, TechSpec } from './specs.js';
 
+/** Something in the change that somebody could misuse, as the reviewer is told of it: no code in it. */
+export interface Serious {
+  severity: 'critical' | 'high';
+  file: string;
+  problem: string;
+}
+
 /** What each agent worked out, as data, for the agents after it. Kept with the request; people read the documents. */
 export interface Facts {
   research?: Research;
@@ -24,8 +31,18 @@ export interface Facts {
   head?: string;
   /** Changed files FlightDeck could not show. With any of these a person merges. */
   unread?: string[];
+  /** What the last security reading found that has to be fixed, or approved with a reason. */
+  serious?: Serious[];
   /** The branch moved after the review: it is read again as it is now, and reviewed again. */
   reread?: boolean;
   /** The base commit before the merge: where a roll back goes. */
   rollbackCommit?: string;
 }
+
+/** One read before FlightDeck kept the list: its scan summary only says how many ("Secrets: found in 1. Security reading: 2 serious, …"). */
+const countedIn = (reading: string): Serious[] => {
+  const n = Number(/Secrets: found in (\d+)/.exec(reading)?.[1] ?? 0) + Number(/Security reading: (\d+) serious/.exec(reading)?.[1] ?? 0);
+  return Array.from({ length: n }, (_, i): Serious => ({ severity: 'high', file: 'scan summary', problem: `Finding ${i + 1}: read it in the scan summary.` }));
+};
+/** The serious findings of the change that waits for its review. Empty at every other step. `reading`: the short text of its scan summary. */
+export const seriousNow = (r: { stage: string; facts: Facts }, reading = ''): Serious[] => (r.stage === 'h4' ? (r.facts.serious ?? countedIn(reading)) : []);

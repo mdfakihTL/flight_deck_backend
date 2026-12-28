@@ -226,6 +226,25 @@ describe('deciding in Jira', () => {
     expect(await request()).toMatchObject({ stage: 'build', build_way: 'B', builder: 'kabir' });
   });
 
+  it('a merge over serious security findings needs its reason here too: moving the item is not enough', async () => {
+    await s.byHand();
+    await s.built();
+    const serious = [{ severity: 'critical' as const, file: 'src/auth.ts', problem: 'Anybody can sign in.' }];
+    await patchRequest(at.db, ID, { facts: { ...(await request()).facts, serious } });
+    await sync();
+    const review = item('H4').key;
+    expect(item('H4').text).toMatch(/1 serious finding/);
+    expect(item('H4').text).not.toMatch(/move this item to Done, or comment/);
+    at.jira.person.move(LEAD, review, 'done');
+    await sync();
+    expect(at.jira.said(review).at(-1)).toMatch(/did not count.*1 serious finding.*\/approve/);
+    expect((await request()).stage).toBe('h4');
+    expect(item('H4').status).not.toBe('done');
+    at.jira.person.comment(LEAD, review, '/approve A trial with made-up data only');
+    await sync();
+    expect((await request()).stage).toBe('test');
+  });
+
   it('nobody reviews what they built, and QA alone does not accept', async () => {
     await s.atH4();
     const review = item('H4').key;

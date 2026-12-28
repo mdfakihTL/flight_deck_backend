@@ -224,6 +224,34 @@ describe('a new project', () => {
     expect(repo?.merged).toEqual([r.branch]);
   });
 
+  it('a fix after the merge may send only what changed: the tests it wrote before are in the repository', async () => {
+    const home = fakeHome();
+    k = await floorKit({ codeHomes: { github: home } }, fakeChat(newApp));
+    let r = await k.to('h3');
+    r = await answer('farah', r.id, 'GitHub');
+    await k.ok('kabir', r.id, 'build');
+    await k.ok('kabir', r.id, 'confirm');
+    // One round at the review, so there is a version nobody checked before the one that is merged.
+    await k.gate('farah', r.id, 'Request changes', 'Use one plain function');
+    r = await k.gate('farah', r.id, 'Approve and merge');
+    expect(r.stepId).toBe('h5');
+    const before = k.chat.asked('code').length;
+    k.chat.set('code', (p: string) => {
+      const ref = (/^(S\d+): /m.exec(p)?.[1] ?? 'S1').toLowerCase();
+      return `${JSON.stringify({ summary: 'Checks the signature.', notes: [], covers: [{ criterion: 1, test: `${ref} works` }], packages: [] })}\n=== FILE change src/${ref}/work.ts ===\nexport function work(): boolean {\n  return 1 === 1;\n}\n=== END FILE ===`;
+    });
+    r = await k.gate('ishita', r.id, 'Found a problem', 'Anybody can sign in');
+    expect(r).toMatchObject({ stepId: 'h4', reworkCount: 2 });
+    // What was merged is still on the branch, also what a round before the merge had added.
+    const files = home.repos.get('tle/visitor-log')?.branches.get(r.branch ?? '');
+    expect([...(files?.keys() ?? [])]).toEqual(expect.arrayContaining(['src/s1/work.ts', 'src/s1/work.test.ts', 'src/s2/work.test.ts']));
+    expect(files?.get('src/s1/work.ts')).toContain('1 === 1');
+    // One answer for each story: none was refused.
+    const asked = k.chat.asked('code').slice(before);
+    expect(asked).toHaveLength(2);
+    expect(asked[0]).toContain('is merged');
+  });
+
   it('leaves the merge to a person when it could not read a file, and says which', async () => {
     const home = fakeHome();
     k = await floorKit({ codeHomes: { github: home } }, fakeChat(newApp));
@@ -235,7 +263,9 @@ describe('a new project', () => {
     repo?.closed.add('config/key.pem');
     r = await k.ok('kabir', r.id, 'pushed');
     expect(r.artifacts.find((a) => a.kind === 'scan_summary')?.preview).toContain('Secrets: found in 1');
-    r = await k.gate('farah', r.id, 'Approve and merge');
+    // Something that looks like a password is serious, so the yes needs its reason.
+    expect((await k.tryGate('farah', r.id, 'Approve and merge')).status).toBe(400);
+    r = await k.gate('farah', r.id, 'Approve and merge', 'The key is a sample from the manual');
     expect(r).toMatchObject({ stepId: 'test', stepState: 'question' });
     expect(r.question?.text).toContain('config/key.pem');
     expect(repo?.merged).toEqual([]);

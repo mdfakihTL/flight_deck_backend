@@ -14,7 +14,7 @@ Each request is an epic in one Jira project. Under it:
 | In Jira a person… | …and in FlightDeck |
 |---|---|
 | makes an item in the project | it becomes a request, with its attachments read. Their text is never changed. |
-| moves a gate’s item to Done, or comments `/approve` | that is their signature. At H0 the ticked needs are taken up. A gate that takes two stays open until both signed, and a comment says who is missing. |
+| moves a gate’s item to Done, or comments `/approve` | that is their signature. At H0 the ticked needs are taken up. A gate that takes two stays open until both signed, and a comment says who is missing. At H4 with serious security findings only `/approve` and a reason counts, not moving the item. |
 | comments `/changes …` | at H2 the documents are written again, at H4 and H5 it goes back to Build, at H6 it means “not yet” |
 | comments `/pick 1 3` or `/pick none` | at H0: these needs are taken up |
 | comments `/close …` or `/merge REQ-1001` | at H1: closed with that reason, or merged with that request |

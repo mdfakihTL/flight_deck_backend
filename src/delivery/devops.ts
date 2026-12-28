@@ -6,6 +6,7 @@ import type { CodeFile } from './coder.js';
 import { copiedFrom } from './copiedCode.js';
 import type { StoryRow } from './deliveryRepo.js';
 import { modelOf } from './deliveryRules.js';
+import type { Serious } from './facts.js';
 import type { Gathered } from './gather.js';
 import { holdsSecret } from './repoRules.js';
 import { SECURITY_LIST, sharedBlocks, type Shared } from './shared.js';
@@ -91,11 +92,12 @@ export function writeReleasePlan(
 const ENV_WORDS = { dev: 'Dev', uat: 'UAT', prod: 'Production' } as const;
 const KIND = { new: 'New', change: 'Changes', none: 'Stays as it is' } as const;
 
-export function releasePlanText(p: ReleasePlan, about: { tests: TestPlan | null }): string {
+/** `code`: where the approved code is, eg "tle/fees-api on GitHub". */
+export function releasePlanText(p: ReleasePlan, about: { tests: TestPlan | null; code?: string }): string {
   const secrets = p.settings.some((s) => s.secret);
   return [
     p.summary,
-    '> FlightDeck has no access to AWS. People carry out these steps; nothing here has been done yet.',
+    `> ${about.code ? `The code is in ${about.code}. ` : ''}FlightDeck does not put it on a server. People carry out these steps; nothing here has been done yet.`,
     '## What changes in AWS',
     table(['Service', 'What', 'Kind', 'Why'], p.changes.map((c) => [c.service, c.what, KIND[c.kind], c.why])),
     '## Settings',
@@ -187,8 +189,13 @@ export async function scanChange(chat: OpenWebUIClient, files: readonly CodeFile
   (s) => (copied(s).length ? null : { ...s, findings: s.findings.map((f) => (shown(f) ? f : { ...f, quote: '', problem: `${f.problem} ${NOT_SHOWN}` })) }));
   return { ...value, ...closed };
 }
+/** What nobody should merge without a thought: serious findings, and anything that looks like a password. */
+export const seriousOf = (s: Pick<Scan, 'findings' | 'secrets'>): Serious[] => [
+  ...s.secrets.map((file): Serious => ({ severity: 'critical', file, problem: 'It holds something that looks like a password or a key.' })),
+  ...s.findings.flatMap(({ severity, file, problem }) => (severity === 'critical' || severity === 'high' ? [{ severity, file, problem }] : [])),
+];
 export const scanWords = (s: Scan): string => {
-  const bad = s.findings.filter((f) => f.severity === 'critical' || f.severity === 'high').length;
+  const bad = seriousOf({ ...s, secrets: [] }).length;
   return `Secrets: ${s.secrets.length ? `found in ${s.secrets.length}` : 'none'}. Security reading: ${s.findings.length === 0 ? 'nothing found' : `${bad} serious, ${s.findings.length - bad} smaller`}.${s.unread.length ? ` ${s.unread.length} changed file${s.unread.length > 1 ? 's' : ''} could not be read.` : ''}`;
 };
 export const scanText = (s: Scan, title: string): string =>

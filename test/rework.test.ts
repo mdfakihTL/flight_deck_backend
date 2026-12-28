@@ -35,6 +35,37 @@ describe('another round of a story', () => {
     expect(codeProblems(gone.value, story('S1'), null, gone.kept).join()).toMatch(/no unit test file.*criterion 1 has no unit test/);
   });
 
+  it('after a merge, the tests of the merged round count under their own names, while they are there', () => {
+    const rows = [row(1, 'S1', last.files, { status: 'approved', covers: last.covers }), row(2, 'S2', [file('src/z.ts', 'z')], { status: 'approved', covers: [{ criterion: 1, test: 'of another story' }] })];
+    const from = lastVersion(rows, { story_ref: 'S1', feedback: 'Check the signature' }, []);
+    // Nothing of it is sent again: it is in the repository.
+    expect(from).toEqual({ files: [], covers: last.covers, packages: [] });
+    const fix = change({ files: [file('src/a.ts', 'export const a = 2;\n', 'change')] });
+    const repo = { paths: new Set(['src/a.ts', 'src/a.test.ts']), read: last.files };
+    const said = { ...fix, covers: last.covers };
+    expect(codeProblems(said, story('S1'), repo, [], [test1])).toEqual([]);
+    // It need not name them again.
+    const { value } = onTop(fix, from!, [], [test1]);
+    expect(value.covers).toEqual(last.covers);
+    // A name nobody wrote is still refused, and so is a test this change takes away.
+    expect(codeProblems({ ...fix, covers: [{ criterion: 1, test: 'sends two' }] }, story('S1'), repo, [], [test1]).join()).toMatch(/no test file has a test named “sends two”/);
+    const emptied = change({ files: [...fix.files, file('src/a.test.ts', "it('something else', () => undefined);\n", 'change')], covers: last.covers });
+    expect(codeProblems(emptied, story('S1'), repo, [], [test1]).join()).toMatch(/no test file has a test named “sends one”/);
+    expect(onTop({ ...emptied, covers: [] }, from!, [], [test1]).value.covers).toEqual([]);
+  });
+
+  it('a version that was replaced before the merge never comes back after it', () => {
+    const rows = [
+      row(1, 'S1', [file('src/a.ts', 'old'), test1], { status: 'changes_requested', covers: [{ criterion: 1, test: 'an old name' }] }),
+      row(2, 'S1', [file('src/a.ts', 'merged'), test1], { status: 'approved', version: 2, covers: last.covers }),
+    ];
+    expect(builtFiles(rows, [story('S1')])).toEqual([]);
+    expect(lastVersion(rows, { story_ref: 'S1', feedback: 'Check it' }, [])).toEqual({ files: [], covers: last.covers, packages: [] });
+    // Only what came after the merge stands.
+    const next = [...rows, row(3, 'S1', [file('src/a.ts', 'fixed', 'change')], { status: 'written', version: 3 })];
+    expect(builtFiles(next, [story('S1')])).toEqual([file('src/a.ts', 'fixed', 'change')]);
+  });
+
   it('of a file two stories wrote, the one written last stands', () => {
     const rows = [row(1, 'S1', [file('src/list.ts', 'one')]), row(2, 'S2', [file('src/list.ts', 'two', 'change')]), row(3, 'S1', [file('src/list.ts', 'three')], { version: 2 })];
     expect(builtFiles(rows, [story('S1'), story('S2')])).toEqual([file('src/list.ts', 'three', 'new')]);

@@ -1,5 +1,7 @@
 import type { DocRow, EventRow, QuestionRow, RequestRow, StoryRow } from '../delivery/deliveryRepo.js';
 import { AGENT_NAME, infoOf, gateStage, rolesWith, type DocKind, type GateId } from '../delivery/deliveryRules.js';
+import { seriousNow } from '../delivery/facts.js';
+import { plural } from '../delivery/say.js';
 import type { Analysis } from '../delivery/specs.js';
 import { isOpenGate, isPast, openGate, readbackNow, signedSince } from './gates.js';
 
@@ -87,6 +89,12 @@ const HOW: Readonly<Record<GateId, readonly string[]>> = {
   H6: ['To release: move this item to Done, or comment `/approve`. It stays open until both have signed.', 'Not now: comment `/changes` and why. It stays ready.'],
 };
 
+/** At the review, while the security reading warns, a yes needs its reason: then moving the item is not enough. */
+const howTo = (r: RequestRow, gate: GateId, docs: GateDocs): readonly string[] => {
+  const n = gate === 'H4' ? seriousNow(r, docs.of('scan_summary')?.preview).length : 0;
+  return n === 0 ? HOW[gate] : [`**The security reading has ${plural(n, 'serious finding')}.** To approve and merge it all the same, comment \`/approve\` and the reason. Moving this item to Done does not count here.`, ...HOW[gate].slice(1)];
+};
+
 const TAG = { exists: 'exists already', partly: 'exists in part', requested: 'asked for already', new: 'new' } as const;
 const needs = (r: RequestRow): string => r.candidates.map((c, n) => `${n + 1}. ${c.picked ? '[ticked] ' : ''}**${c.text}** (${TAG[c.tag]}). ${c.evidence}`).join('\n');
 
@@ -118,7 +126,7 @@ export function gateText(r: RequestRow, gate: GateId, docs: GateDocs, events: re
     !open && `**Nothing waits here now.** ${isPast(r, gateStage(gate)) ? 'This was decided.' : 'It went back a step. When it comes to this gate again, this item opens again.'}`,
     ASKS[gate],
     signed && `## ${open ? 'Who signs' : 'What was decided'}\n\n${signed}`,
-    open && `## How to decide\n\n${list([...HOW[gate], 'Only accounts linked to a FlightDeck seat with that right count. Anyone else’s move is put back.'])}`,
+    open && `## How to decide\n\n${list([...howTo(r, gate, docs), 'Only accounts linked to a FlightDeck seat with that right count. Anyone else’s move is put back.'])}`,
     plan && `## What the Coding agent will do\n\n${plan.text}\n\nIs that right? The person who wrote \`/build\` comments \`/confirm\`.`,
     gate === 'H3' && r.branch && `**Branch:** \`${r.branch}\``,
     gate === 'H4' && (r.pull_url ? `**Pull request:** ${r.pull_url}` : 'No repository is connected, so the code is read in FlightDeck.'),

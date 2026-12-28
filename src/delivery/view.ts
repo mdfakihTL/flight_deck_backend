@@ -7,6 +7,7 @@ import {
 } from './deliveryRepo.js';
 import { AI_SUBAGENTS, can, canSeeAll, has, infoOf, isAsker, isOver, MAIN_AGENTS, MAX_ATTEMPTS, seesDoc, type Actor, type Stage, type StepId } from './deliveryRules.js';
 import type { Engine } from './engine.js';
+import { seriousNow } from './facts.js';
 import { DEPTS, floorSettings, RUPEES_PER_MILLION, spendNow, spentThisMonth, type FloorSettings, type Spend } from './money.js';
 
 /**
@@ -96,6 +97,7 @@ function requestItem(r: RequestRow, p: Parts, who: Actor, me: PublicUser, browse
       byHand, takeBack: back ? { gate: infoOf(back.gate)?.gate ?? '', stage: back.gate } : null,
       canStop: !isOver(r.stage) && (isAsker(who, r) || can(who, 'request.hold')), canReopen: r.stage === 'not_taken' && (isAsker(who, r) || can(who, 'request.hold')),
       canRetry: stepState === 'hold' && !r.on_hold && r.attempts >= MAX_ATTEMPTS && can(who, 'request.hold'),
+      serious: seriousNow(r, p.cards.filter((c) => c.kind === 'scan_summary').at(-1)?.preview),
       ...(r.split_from ? { splitFrom: r.split_from } : {}), ...(r.duplicate_of ? { duplicateOf: r.duplicate_of } : {}),
     },
   };

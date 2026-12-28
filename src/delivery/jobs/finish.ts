@@ -3,6 +3,7 @@ import { UpstreamError } from '../../radar/upstream.js';
 import type { Role } from '../../users/seats.js';
 import { listCode, saveCheck, type CodeRow } from '../codeRepo.js';
 import { patchRequest, updateStory, type DocRow, type RequestRow, type StoryRow } from '../deliveryRepo.js';
+import { HOME_NAME } from '../codeHost.js';
 import { MAX_AUTO_ROUNDS } from '../deliveryRules.js';
 import { notesText, releasePlanText, writeNotes, writeReleasePlan } from '../devops.js';
 import { ask, enter, isDone, sendBack, withDone } from '../moves.js';
@@ -129,11 +130,12 @@ async function release(i: JobInput): Promise<Apply> {
   const { value: notes } = await writeNotes(i.chat, { title: r.title, needs });
   const toRole = await builderRole(db, r);
   const back = r.facts.rollbackCommit;
+  const code = host ? `${host.repo} on ${HOME_NAME[host.home]}` : undefined;
   return async (tx, now) => {
     await makeDoc(tx, now, 'rollback_point', 'devops', [`# Rollback point: ${now.title}`, host ? `Repository: ${host.repo}` : 'No repository is connected, so there is no commit to name.', ...(back ? [`Before this change the code was at **${back}**.`] : []), '**Before you deploy:** tag the image that runs in production now, so there is something to go back to. FlightDeck has no access to it.', '## When to roll back', plan.rollback.when.map((w) => `- ${w}`).join('\n'), '## How', plan.rollback.how.map((h, n) => `${n + 1}. ${h}`).join('\n')].join('\n\n'), back ? `The code before this change: ${back.slice(0, 10)}. Tag the running image before you deploy.` : 'When to roll back, and how. Tag the running image before you deploy.');
-    await makeDoc(tx, now, 'release_notes', 'devops', notesText(notes, releasePlanText(plan, { tests: hiddenOf(got.docs) })), `${notes.headline}. With ${plural(plan.steps.length, 'step')} to put it live, each with its undo.`, { data: plan });
+    await makeDoc(tx, now, 'release_notes', 'devops', notesText(notes, releasePlanText(plan, { tests: hiddenOf(got.docs), ...(code ? { code } : {}) })), `${notes.headline}. With ${plural(plan.steps.length, 'step')} to put it live, each with its undo.`, { data: plan });
     await agentSays(tx, now, 'devops', 'DONE', `Wrote the release notes, ${plural(plan.steps.length, 'step')} to put it live and the way back.`, { kind: 'release_ready', tellJira: true });
-    await ask(tx, now, { decision: IS_LIVE, from: 'devops', toRole, options: LIVE_OPTIONS, question: 'I have no access to AWS, so your team carries out the steps in the release notes. How did it go?', why: 'The request closes, and the person who asked is told, only when it is really live.' });
+    await ask(tx, now, { decision: IS_LIVE, from: 'devops', toRole, options: LIVE_OPTIONS, question: `${code ? `The approved code is in ${code}. It is` : 'The change is approved, and it is'} not on a server yet: I cannot do that part. Your team puts it live with the steps in the release notes. How did it go?`, why: 'The request closes, and the person who asked is told, only when it is really live.' });
     await patchRequest(tx, now.id, { facts: withDone(now, 'release') });
   };
 }

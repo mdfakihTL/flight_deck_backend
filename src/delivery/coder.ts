@@ -105,12 +105,15 @@ export interface RepoView {
 const IN_THE_CODE = 'it holds something that looks like a password or a key. Read it from a setting, with no value to fall back on: without it the program must not start';
 const IN_A_TEST = 'it holds something with the shape of a real key, or a database address with a password. Write a value that is plainly made up, eg "test-only", or an address on localhost';
 
-/** `kept`: files of the last version that stay as they are. They were checked then. */
-export function codeProblems(c: CodeChange, story: Pick<StoryRow, 'detail'>, repo: RepoView | null, kept: readonly CodeFile[] = []): string[] {
+/** The tests a story has: those of this change, and those of its merged rounds that this change does not replace. */
+const testsOf = (files: readonly CodeFile[], merged: readonly CodeFile[]): CodeFile[] => [...files, ...merged.filter((m) => !files.some((f) => f.path === m.path))].filter((f) => isTestFile(f.path));
+
+/** `kept`: files of the last version that stay as they are. They were checked then. `merged`: the story's tests that are in the repository already. */
+export function codeProblems(c: CodeChange, story: Pick<StoryRow, 'detail'>, repo: RepoView | null, kept: readonly CodeFile[] = [], merged: readonly CodeFile[] = []): string[] {
   const files = c.files.filter((f) => !kept.includes(f));
   const paths = files.map((f) => f.path);
   const total = files.reduce((n, f) => n + f.content.length, 0);
-  const tests = c.files.filter((f) => isTestFile(f.path));
+  const tests = testsOf(c.files, merged);
   const criteria = story.detail.acceptance ?? [];
   if (files.length === 0) return ['There were no files. Write each as === FILE new path/to/file === , the whole file, then === END FILE ==='];
   return [
@@ -143,15 +146,15 @@ const HEAD = '{"summary": "what the change does, two sentences", "notes": ["what
 const storyBlock = (s: StoryRow): string =>
   [`${s.ref}: ${s.title}`, s.detail.project ? `Project: ${s.detail.project}` : '', s.detail.description ?? '', 'Acceptance criteria:', ...(s.detail.acceptance ?? ['none given']).map((c, i) => `${i + 1}. ${c}`), 'Unit tests to write first:', ...(s.detail.tests ?? []).map((t) => `- ${t}`)].filter(Boolean).join('\n');
 
-/** The version that has to be better, as its files are now. */
+/** The version that has to be better, as its files are now. No files when all of it is merged: then they are the repository's. */
 export type LastVersion = Pick<CodeChange, 'files' | 'covers' | 'packages'>;
 
 /** Another round on top of the last version: what was not sent stays, and a file stays new or changed as it was. Only its own new files can go. */
-export function onTop(v: CodeChange, last: LastVersion, drop: readonly string[]): { value: CodeChange; kept: CodeFile[] } {
+export function onTop(v: CodeChange, last: LastVersion, drop: readonly string[], merged: readonly CodeFile[] = []): { value: CodeChange; kept: CodeFile[] } {
   const sent = v.files.map((f): CodeFile => ({ ...f, action: last.files.find((l) => l.path === f.path)?.action ?? f.action }));
   const kept = last.files.filter((f) => !(f.action === 'new' && drop.includes(f.path)) && !sent.some((s) => s.path === f.path));
   const files = [...kept, ...sent];
-  const tests = files.filter((f) => isTestFile(f.path));
+  const tests = testsOf(files, merged);
   const covers = [...v.covers, ...last.covers.filter((c) => !v.covers.some((x) => x.criterion === c.criterion) && tests.some((t) => t.content.includes(c.test)))];
   const packages = [...last.packages.filter((p) => !v.packages.some((x) => x.name === p.name)), ...v.packages];
   return { value: { ...v, files, covers, packages }, kept };
@@ -165,6 +168,8 @@ export interface CodeInputs {
   rules: readonly string[];
   feedback: string;
   last: LastVersion | null;
+  /** The story's tests from rounds that are merged, as they are in the repository now. */
+  merged?: readonly CodeFile[];
   repo: RepoView | null;
   /** Files the agent opened with its tools while it worked. */
   opened?: () => readonly CodeFile[];
@@ -208,17 +213,20 @@ const FORM = (head: string): string => `Reply with one JSON object, then every f
 const AGAIN_HEAD = HEAD.replace(/}$/, ', "drop": ["path of a new file of your last version that has to go"]}');
 
 export function writeCode(chat: OpenWebUIClient, i: CodeInputs): Promise<Asked<CodeChange>> {
-  const { last } = i;
+  const { last, merged = [] } = i;
   const own = last?.files ?? [];
+  const again = own.length > 0;
+  const head = again ? AGAIN_HEAD : HEAD;
   // What the feedback names comes first, in case not all of it fits.
   const shown = thatFit([...own.filter((f) => i.feedback.includes(f.path)), ...own.filter((f) => !i.feedback.includes(f.path))], MAX_LAST);
   const others = (i.repo?.read ?? []).filter((f) => !own.some((o) => o.path === f.path));
-  const given = thatFit(others, last ? MAX_GIVEN_AGAIN : MAX_GIVEN);
+  const given = thatFit(others, again ? MAX_GIVEN_AGAIN : MAX_GIVEN);
   const left = [...own.filter((f) => !shown.includes(f)), ...others.filter((f) => !given.includes(f))].map((f) => f.path);
   const prompt = joinPrompt([
     `REAL RUN. Job: write the code and the unit tests for this story${i.feedback ? ' again, and fix what the feedback says' : ''}.`,
-    `${FORM(last ? AGAIN_HEAD : HEAD)}\nUse "change" in place of "new" for a file you were given and replace. At most ${MAX_FILES} files and ${mostPackages(i.repo)} new packages.`,
-    last ? 'Send only the files you change or add, each of them whole. Every other file of your last version stays as it is, with its tests.' : '',
+    `${FORM(head)}\nUse "change" in place of "new" for a file you were given and replace. At most ${MAX_FILES} files and ${mostPackages(i.repo)} new packages.`,
+    again ? 'Send only the files you change or add, each of them whole. Every other file of your last version stays as it is, with its tests.' : '',
+    merged.length ? `What you wrote for this story before is merged: it is in the repository now. Send only the files you change or add, each of them whole. Its unit tests still count under the names they have there (${merged.map((f) => f.path).join(', ').slice(0, 600)}).` : '',
     i.repo ? 'What is in <projects> about the repository is so now. Read more of it with your tools when you need to: never guess what is in a file.' : '',
     i.repo?.fresh ? 'This is a new project and its repository is nearly empty: this story lays the first stones. Write only the folders and settings files the architecture names and this story needs. You may write the package list (package.json or composer.json) with exact versions and no install scripts; lock files, containers and pipelines are for people: name them in "notes".' : '',
     i.repo ? '' : 'No repository is connected, so you have not seen the project’s code. Follow <memory> and <documents> for its language, folders and conventions, and keep every file new. Use what such a project surely has (its users, learners, base tables, route files) and never write those again: name in "notes" the lines a person adds there. Say in "notes" what you had to assume: every table, column, role, address and helper you named without having seen it.',
@@ -233,17 +241,17 @@ export function writeCode(chat: OpenWebUIClient, i: CodeInputs): Promise<Asked<C
     ...sharedBlocks(i.shared, 4_000),
   ]);
   return askChecked<CodeChange>(chat, ENGINE, prompt, (reply) => {
-    const head = HeadSchema.safeParse(headOf(reply));
-    if (!head.success) return { problems: [`The JSON object at the top is missing or wrong: ${head.error.issues.slice(0, 5).map((x) => `${x.path.join('.') || 'it'}: ${x.message}`).join('; ')}. Begin your answer with it: ${last ? AGAIN_HEAD : HEAD}`] };
+    const top = HeadSchema.safeParse(headOf(reply));
+    if (!top.success) return { problems: [`The JSON object at the top is missing or wrong: ${top.error.issues.slice(0, 5).map((x) => `${x.path.join('.') || 'it'}: ${x.message}`).join('; ')}. Begin your answer with it: ${head}`] };
     const { files, cut } = readFilesOf(reply);
-    const { drop, ...said } = head.data;
+    const { drop, ...said } = top.data;
     const sent: CodeChange = { ...said, files };
     if (cut) return { value: sent, problems: [`The answer stops in the middle of ${cut.slice(0, 120)}. Close every file with === END FILE ===, and write less: only the files this story needs`] };
-    const { value, kept } = last ? onTop(sent, last, drop) : { value: sent, kept: [] };
+    const { value, kept } = last ? onTop(sent, last, drop, merged) : { value: sent, kept: [] };
     const read = [...shown, ...given, ...(i.opened?.() ?? [])];
     // Its own new files are not in the repository, so to the repository they stay new.
     const paths = new Set([...(i.repo?.paths ?? [])].filter((p) => !own.some((f) => f.path === p && f.action === 'new')));
-    return { value, problems: codeProblems(value, i.story, i.repo || last ? { ...i.repo, paths, read } : null, kept) };
+    return { value, problems: codeProblems(value, i.story, i.repo || last ? { ...i.repo, paths, read } : null, kept, merged) };
   });
 }
 

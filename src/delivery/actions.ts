@@ -4,12 +4,13 @@ import { cleanField } from '../radar/memoryRules.js';
 import type { Role } from '../users/seats.js';
 import { askCode } from './codeRepo.js';
 import {
-  addAudit, dropOpenQuestions, findRequest, insertRequest, listQuestions, listStories, openQuestions, patchRequest, raisedToday, saveAnswer, supersedeDocs, updateStory,
+  addAudit, docCardsOf, dropOpenQuestions, findRequest, insertRequest, listQuestions, listStories, openQuestions, patchRequest, raisedToday, saveAnswer, supersedeDocs, updateStory,
   type Candidate, type Channel, type Priority, type RequestPatch, type RequestRow, type StoryRow,
 } from './deliveryRepo.js';
 import {
   assertCan, can, infoOf, isAsker, isOver, labelOf, MAX_ATTEMPTS, MAX_RAISES_A_DAY, personId, Refused, signatureFor, type Actor, type Approval, type DocKind, type GateId, type Stage, type StoryStatus,
 } from './deliveryRules.js';
+import { seriousNow } from './facts.js';
 import { FAILING_OPTIONS, IS_LIVE, LIVE_OPTIONS, MERGED, MERGED_OPTIONS, STILL_FAILING } from './jobs/finish.js';
 import { assertOpen, change, close, enter, fixesOf, sendBack, withDone } from './moves.js';
 import { CODE_HOME } from './projects.js';
@@ -22,6 +23,8 @@ import { agentSays, auditPerson, controlSays, cut, FREE, personSays, plural } fr
  */
 
 const MIN_NOTE = 3;
+/** "Good" is no reason to merge something the security reading warns about. */
+const MIN_REASON = 10;
 const words = (s: string | undefined, max = 4_000): string => cleanText(s ?? '').text.slice(0, max);
 const touched = (r: RequestRow, who: Actor): string[] => [...new Set([...r.touched_by, personId(who)])];
 const by = (who: Actor): { id: number | null; name: string } => ({ id: who.user?.id ?? null, name: who.name });
@@ -144,6 +147,16 @@ export async function decide(db: Db, id: string, who: Actor, g: GivenDecision): 
   }
 }
 
+/** A merge without a reason is only for a change the security reading has nothing serious to say about. */
+async function assertNothingSerious(tx: Queryable, r: RequestRow, who: Actor): Promise<void> {
+  if (r.stage !== 'h4') return;
+  const reading = r.facts.serious ? undefined : (await docCardsOf(tx, [r.id])).filter((d) => d.kind === 'scan_summary').at(-1)?.preview;
+  const n = seriousNow(r, reading).length;
+  if (n === 0) return;
+  const how = who.via === 'jira' ? 'comment `/approve` and, after it, a sentence on why it can be merged as it is' : 'say in a sentence why it can be merged as it is';
+  throw new Refused('bad_request', `The security reading has ${plural(n, 'serious finding')} that nobody fixed yet. Send it back to have that fixed, or ${how}.`);
+}
+
 async function decideNow(tx: Queryable, r: RequestRow, who: Actor, g: GivenDecision): Promise<void> {
   assertOpen(r);
   const info = infoOf(r.stage);
@@ -156,6 +169,7 @@ async function decideNow(tx: Queryable, r: RequestRow, who: Actor, g: GivenDecis
   const note = words(g.note);
   const needsNote = g.choice !== go && r.stage !== 'h6';
   if (needsNote && note.length < MIN_NOTE && !g.mergeWith) throw new Refused('bad_request', 'Say why in a few words, so the next person or agent knows what to do.');
+  if (g.choice === go && note.length < MIN_REASON) await assertNothingSerious(tx, r, who);
   const said = `${sig.label}: ${g.choice}${note ? ` — “${note}”` : ''}`;
   await personSays(tx, r, who, 'DECISION', said, { kind: 'signed', data: { gate: info.gate, signature: sig.key, choice: g.choice }, tech: `gate: ${info.gate}\nsignature: ${sig.key}\nby: ${personId(who)}` });
   await auditPerson(tx, who, { action: `${info.gate} · ${g.choice}`, target: r.id, result: 'ok', ...(info.gate === 'H6' ? { level: 3 } : {}), ...(note ? { detail: note } : {}) });
