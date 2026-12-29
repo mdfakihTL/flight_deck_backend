@@ -52,7 +52,7 @@ This is for work on what TLE already has. New projects get their own repository:
 1. Decide which one repository, and agree with its owners. What the agent reads goes to the model.
    Files that hold keys or passwords by their name or content are never read, but do not count on that alone.
 2. GitHub → Settings → Developer settings → Fine-grained tokens: this repository, *Contents* and *Pull requests* read and
-   write, with an end date. If the same token also makes new repositories, see [code-homes.md](code-homes.md).
+   write, *Commit statuses* and *Actions* read, with an end date. If the same token also makes new repositories, see [code-homes.md](code-homes.md).
 3. Protect the base branch, so nothing gets in without a review and a green pipeline.
 4. The project’s pipeline runs the tests of a pull request with whatever secrets it gives them. Give it none that
    matter, and review the agent’s code before you open the pull request as you would a stranger’s.

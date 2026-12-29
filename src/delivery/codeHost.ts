@@ -1,3 +1,4 @@
+import type { Build } from './builds.js';
 import type { CodeFile } from './coder.js';
 import { Refused } from './deliveryRules.js';
 import { holdsKey, isPrivate, staysClosed } from './repoRules.js';
@@ -79,6 +80,8 @@ export interface CodeHost {
    * An error with status 409 says the branch moved; 405 that the repository would not take it.
    */
   merge: (branch: string, head: string, message: string) => Promise<void>;
+  /** What the repository's own checks say about a commit, or about the base branch as it is now. Null when nothing checks it. */
+  build: (commit?: string) => Promise<Build | null>;
 }
 
 export interface NewRepository {

@@ -3,7 +3,7 @@ import { releasePlanProblems, releasePlanText, type ReleasePlan } from '../src/d
 import { projectLines } from '../src/delivery/projects.js';
 import type { ProjectRow } from '../src/delivery/projectRepo.js';
 import { placePicked, placeQuestion } from '../src/delivery/runsOn.js';
-import { brd, fakeChat, fakeHome, releasePlan, research, sorted } from './deliveryFakes.js';
+import { brd, fakeChat, fakeHome, releasePlan, research, sorted, vercelPlan, vercelStep as step } from './deliveryFakes.js';
 import { floorKit, type Kit } from './floorKit.js';
 
 /** Where a project runs: a person says once, every agent knows, and the release steps are for that place. */
@@ -16,11 +16,7 @@ const newApp = {
   brd: brd({ kind: 'change', fence: { new_table: true, new_column: false, new_repository: true, new_project: true, why: 'It is a new application.' } }), sort: { ...sorted, needs: ['Book a desk'] },
 };
 const aws = releasePlan as ReleasePlan;
-const step = (env: 'dev' | 'uat' | 'prod', what: string) => ({ env, what, who: 'Tech lead', check: 'The page opens', undo: 'Instant Rollback' });
-const onVercel: ReleasePlan = {
-  ...aws, summary: 'Vercel builds main, and a person promotes it.', changes: [{ service: 'Vercel project', what: 'Connect the repository', kind: 'new', why: 'It runs there' }], database: [{ step: 'Add the table', undo: 'Drop it' }],
-  steps: [step('uat', 'Open the preview'), step('prod', 'Promote to Production')], rollback: { when: ['More than 1% of requests fail'], how: ['Instant Rollback to the deployment before'] },
-};
+const onVercel = vercelPlan as ReleasePlan;
 const said = async (id: string, text: string) => k.ok('farah', id, 'answer', { text, askedAt: (await k.see('rohan', id)).question?.askedAt ?? 0 });
 /** Everybody says yes to a new project up to H2. */
 const approved = async (): Promise<string> => {

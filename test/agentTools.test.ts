@@ -213,7 +213,7 @@ describe('what stands behind the tools', () => {
   const opened: string[] = [];
   const sources = (over: Partial<ToolSources> = {}): ToolSources => ({
     db, request, memory, projects: memory.projects, whole: true, onRead: (p) => opened.push(p),
-    host: { home: 'github', repo: 'tle/x', tree: async () => ({ commit: 'abcdef1234567', paths: ['src/a.ts', 'README.md'], taken: [] }), read: async (p) => (p === 'src/a.ts' ? 'if (a < b) {}' : null), commit: async () => 'c', changes: async () => null, origin: async () => null, openPull: async () => '', merge: async () => undefined },
+    host: { home: 'github', repo: 'tle/x', tree: async () => ({ commit: 'abcdef1234567', paths: ['src/a.ts', 'README.md'], taken: [] }), read: async (p) => (p === 'src/a.ts' ? 'if (a < b) {}' : null), commit: async () => 'c', changes: async () => null, origin: async () => null, openPull: async () => '', merge: async () => undefined, build: async () => null },
     ...over,
   });
   beforeAll(async () => {
@@ -247,7 +247,7 @@ describe('what stands behind the tools', () => {
   });
   it('counts a file as read only when the agent saw all of it', async () => {
     const long = 'const line = 1;\n'.repeat(3_000);
-    const r = runnersFor(sources({ host: { home: 'github', repo: 'tle/x', tree: async () => ({ commit: 'abcdef1234567', paths: ['long.ts'], taken: [] }), read: async () => long, commit: async () => 'c', changes: async () => null, origin: async () => null, openPull: async () => '', merge: async () => undefined } }));
+    const r = runnersFor(sources({ host: { home: 'github', repo: 'tle/x', tree: async () => ({ commit: 'abcdef1234567', paths: ['long.ts'], taken: [] }), read: async () => long, commit: async () => 'c', changes: async () => null, origin: async () => null, openPull: async () => '', merge: async () => undefined, build: async () => null } }));
     const answer = (await r.read_code_file?.({ path: 'long.ts' })) ?? '';
     expect(answer).toMatch(/^long\.ts is long, so this is only its first part\. You cannot replace/);
     expect(answer.length).toBeLessThanOrEqual(MAX_ANSWER);

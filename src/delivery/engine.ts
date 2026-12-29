@@ -5,6 +5,7 @@ import type { ProjectMemoryClient } from '../radar/projectMemory.js';
 import { UpstreamError } from '../radar/upstream.js';
 import * as act from './actions.js';
 import { AgentAnswerError } from './askAgent.js';
+import { createBuildWatch } from './buildWatch.js';
 import type { CodeHomes, CodeHost } from './codeHost.js';
 import type { CodeFile } from './coder.js';
 import { copiedFrom } from './copiedCode.js';
@@ -77,6 +78,8 @@ export interface Engine {
   kick: (id: string) => void;
   /** Picks up requests an agent should be working on: after a restart, a lost job, or a budget that was raised. */
   resumeWaiting: () => Promise<number>;
+  /** Looks at what the repositories' own checks say, wherever a review or a release waits for that. */
+  lookAtBuilds: () => Promise<void>;
   /** Whether an agent is set up to do the work. */
   readonly connected: boolean;
   /** The homes for code this server can reach. */
@@ -325,6 +328,8 @@ export function createEngine(d: EngineDeps): Engine {
     return out;
   };
 
+  const builds = createBuildWatch({ db, places, warn: (about, message) => log.warn(about, message), moved: announce });
+
   return {
     raise: async (who, given) => {
       const out = await act.raise(db, who, given);
@@ -335,8 +340,15 @@ export function createEngine(d: EngineDeps): Engine {
       const made = await after(id, act.pick(db, id, who, ids, together));
       for (const m of made) await after(m, Promise.resolve());
     },
-    decide: (id, who, given) => after(id, act.decide(db, id, who, given)),
-    answer: (id, who, text, since) => after(id, act.answer(db, id, who, text, since)),
+    decide: async (id, who, given) => {
+      await builds.look(id);
+      await after(id, act.decide(db, id, who, given));
+    },
+    answer: async (id, who, text, since) => {
+      const changed = await builds.look(id);
+      if (changed) throw new Refused('stale', `${changed} Reload to see what is asked instead.`);
+      await after(id, act.answer(db, id, who, text, since));
+    },
     askBuild: (id, who) => after(id, act.askBuild(db, id, who)),
     confirmBuild: (id, who) => after(id, act.confirmBuild(db, id, who)),
     buildMyself: (id, who) => after(id, act.buildMyself(db, id, who)),
@@ -359,6 +371,7 @@ export function createEngine(d: EngineDeps): Engine {
       ids.forEach(kick);
       return ids.length;
     },
+    lookAtBuilds: builds.all,
     connected: d.chat !== undefined,
     homes: reachable(places.homes),
     reach: { memory: d.memory !== undefined, usual: d.host?.repo ?? null },

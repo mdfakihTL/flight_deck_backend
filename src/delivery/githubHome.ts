@@ -1,4 +1,5 @@
 import { isTimeout, readCapped, UpstreamError, type Fetch } from '../radar/upstream.js';
+import { buildFrom, type BuildCheck, type BuildState } from './builds.js';
 import { asText, assertFree, assertOurs, isSigned, MAX_CHANGED_FILES, MAX_FILE_BYTES, nameTaken, PACK_FOLDER, readable, signed, sortChanges, type CodeHome, type CodeHost, type MadeRepository, type NewRepository } from './codeHost.js';
 
 /** GitHub as a home for code, through its API. A change arrives as a branch and a pull request. */
@@ -33,6 +34,10 @@ const reason = (status: number, body: unknown): string => {
   return `GitHub answered with an error (HTTP ${status})${str(obj(body).message) ? `: ${str(obj(body).message).slice(0, 200)}` : '.'}`;
 };
 
+/** GitHub says “too many requests” with a 403 as well, which is no word on what the token may do. */
+const isTooMuch = (res: Response, body: unknown): boolean =>
+  res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || res.headers.has('retry-after') || /rate limit/i.test(str(obj(body).message))));
+
 type Call = (method: string, path: string, json?: unknown) => Promise<unknown>;
 
 function caller(token: string, fetchImpl: Fetch): Call {
@@ -57,6 +62,7 @@ function caller(token: string, fetchImpl: Fetch): Call {
     } catch {
       body = null;
     }
+    if (!res.ok && isTooMuch(res, body)) throw new UpstreamError('github', 'GitHub gets too many requests with FlightDeck’s token right now. Try again in a while.', 429);
     if (!res.ok) throw new UpstreamError('github', reason(res.status, body), res.status);
     return body;
   };
@@ -67,6 +73,21 @@ const orNull = async (work: Promise<unknown>): Promise<unknown> =>
     if (e instanceof UpstreamError && e.status === 404) return null;
     throw e;
   });
+
+/** Null when the token may not see it. */
+const orClosed = async (work: Promise<unknown>): Promise<unknown> =>
+  work.catch((e: unknown) => {
+    if (e instanceof UpstreamError && (e.status === 403 || e.status === 404)) return null;
+    throw e;
+  });
+
+/** Written by Vercel when somebody may comment on a preview: it says nothing about the code. */
+const NO_CHECK = /^Vercel Preview Comments$/i;
+const STATUS_IS: Readonly<Record<string, BuildState>> = { success: 'passed', pending: 'running', failure: 'failed', error: 'failed' };
+/** A run that was skipped, or that has no opinion, is left out. */
+const ENDED_IS: Readonly<Record<string, BuildState>> = { success: 'passed', failure: 'failed', timed_out: 'failed', cancelled: 'failed', action_required: 'failed', startup_failure: 'failed' };
+const checkOf = (name: string, state: BuildState | undefined, url: string): BuildCheck[] =>
+  state && name && !NO_CHECK.test(name) ? [{ name: name.slice(0, 80), state, ...(url.startsWith('https://') ? { url } : {}) }] : [];
 
 export function createGitHubHost(cfg: { repo: string; token: string; baseBranch: string }, fetchImpl: Fetch = fetch): CodeHost {
   const api = caller(cfg.token, fetchImpl);
@@ -150,6 +171,22 @@ export function createGitHubHost(cfg: { repo: string; token: string; baseBranch:
       const n = Number((await openPullOf(branch)).number);
       if (!n) throw new UpstreamError('github', 'The pull request was closed without a merge.', 405);
       await call('PUT', `/pulls/${n}/merge`, { merge_method: 'merge', commit_title: message.slice(0, 200), sha: head });
+    },
+    async build(commit) {
+      const sha = commit ?? (await headOf(cfg.baseBranch));
+      if (!sha) return null;
+      // Vercel writes statuses, GitHub Actions check runs.
+      const statuses = arr(obj(await orNull(call('GET', `/commits/${sha}/status?per_page=100`))).statuses).map(obj);
+      // GitHub has no right to see check runs for a fine-grained token. It can have one for GitHub Actions.
+      const checkRuns = await orClosed(call('GET', `/commits/${sha}/check-runs?per_page=100`));
+      const actions = checkRuns ?? (await orClosed(call('GET', `/actions/runs?head_sha=${sha}&per_page=100`)));
+      // Newest first: of a workflow that ran more than once, the last run counts.
+      const newestRuns = arr(obj(actions).workflow_runs).map(obj).filter((w, n, all) => all.findIndex((x) => x.workflow_id === w.workflow_id) === n);
+      const runs = checkRuns === null ? newestRuns : arr(obj(checkRuns).check_runs).map(obj);
+      return buildFrom(sha, [
+        ...statuses.flatMap((s) => checkOf(str(s.context), STATUS_IS[str(s.state)], str(s.target_url))),
+        ...runs.flatMap((c) => checkOf(str(c.name), c.status === 'completed' ? ENDED_IS[str(c.conclusion)] : 'running', str(c.html_url))),
+      ], actions === null);
     },
   };
 }

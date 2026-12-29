@@ -2,14 +2,15 @@ import type { Queryable } from '../../db/db.js';
 import { UpstreamError } from '../../radar/upstream.js';
 import type { Role } from '../../users/seats.js';
 import { listCode, saveCheck, type CodeRow } from '../codeRepo.js';
-import { patchRequest, updateStory, type DocRow, type RequestRow, type StoryRow } from '../deliveryRepo.js';
-import { HOME_NAME } from '../codeHost.js';
+import { patchRequest, updateStory, type DocRow, type NewQuestion, type RequestRow, type StoryRow } from '../deliveryRepo.js';
+import { HOME_NAME, type CodeHost } from '../codeHost.js';
 import { MAX_AUTO_ROUNDS } from '../deliveryRules.js';
+import { buildWords, known, seeBuild, type Seen } from '../builds.js';
 import { notesText, releasePlanText, writeNotes, writeReleasePlan } from '../devops.js';
 import { ask, enter, isDone, sendBack, withDone } from '../moves.js';
 import { agentSays, FREE, plural } from '../say.js';
 import { checkCode, feedbackFrom, guideText, reportText, TestPlanSchema, writeGuide, type StoryCheck, type TestCase, type TestPlan } from '../tester.js';
-import { RELEASE_PLACE, releaseQuestion } from '../runsOn.js';
+import { RELEASE_PLACE, releaseQuestion, type RunsOn } from '../runsOn.js';
 import { placeOfProject } from './place.js';
 import { builtFiles } from './versions.js';
 import { makeDoc, newest, nextVersion, type Apply, type Job, type JobInput } from './job.js';
@@ -23,6 +24,11 @@ export const IS_LIVE = 'is_live';
 export const MERGED_OPTIONS = ['It is merged', 'Send it back to Build'] as const;
 export const FAILING_OPTIONS = ['Send it back to Build', 'Let QA judge it in UAT'] as const;
 export const LIVE_OPTIONS = ['It is live and healthy', 'We rolled it back'] as const;
+export const BUILD_FAILS = 'build_fails';
+export const FAILS_OPTIONS = ['Send it back to Build', 'Wait until it builds'] as const;
+/** Somebody chose to wait: nobody is asked again while it does not build. */
+export const WAITS_FOR_BUILD = 'waits_for_build';
+export const WHY_IT_WAITS = 'The project does not build, so this change is not live. I look again by myself, and ask how the release went once it builds.';
 
 export async function builderRole(db: Queryable, r: RequestRow): Promise<Role> {
   const role = r.builder ? (await db.query<{ role: Role }>('SELECT role FROM users WHERE persona_id = $1 AND active', [r.builder])).rows[0]?.role : undefined;
@@ -93,8 +99,11 @@ async function judge(i: JobInput): Promise<Apply> {
   const { request: r, got } = i;
   const checks = lastChecks(got.stories, await listCode(i.db, r.id));
   const failed = checks.filter((c) => c.verdict === 'fail');
-  const report = reportText({ id: r.id, title: r.title, version: nextVersion(got.docs, 'test_report'), round: r.rework_count + 1 }, checks);
-  const words = `${checks.reduce((n, c) => n + c.findings.tests.met, 0)} of ${checks.reduce((n, c) => n + c.findings.tests.total, 0)} hidden tests met, by reading the code. Nothing was run.`;
+  // The base branch, with this change and everything else in it.
+  const build = known(await seeBuild(i.host));
+  const builds = build ? `The project with this change in it ${buildWords(build)}.` : '';
+  const report = reportText({ id: r.id, title: r.title, version: nextVersion(got.docs, 'test_report'), round: r.rework_count + 1, builds }, checks);
+  const words = `${build?.state === 'failed' ? `${builds} ` : ''}${checks.reduce((n, c) => n + c.findings.tests.met, 0)} of ${checks.reduce((n, c) => n + c.findings.tests.total, 0)} hidden tests met, by reading the code. Nothing was run.`;
   // A failing build is never called ready: it goes back by itself, and then a person decides.
   const again = failed.length > 0 && !isDone(r, 'accepted_failing');
   if (again) {
@@ -123,6 +132,21 @@ export async function testJob(db: Queryable, r: RequestRow): Promise<Job | null>
   return { name: 'judge', agent: 'testing', starts: 'Putting the evidence together.', plain: true, run: judge };
 }
 
+export const codeAt = (host: CodeHost | undefined): string | undefined => (host ? `${host.repo} on ${HOME_NAME[host.home]}` : undefined);
+
+/** What does not build is not live, so then nobody is asked how it went. Null while the build runs, or GitHub gives no answer: then the build watch asks later. */
+export function nextQuestion(seen: Seen, place: RunsOn | null, code: string | undefined, toRole: Role): NewQuestion | null {
+  const build = known(seen);
+  if (seen === 'unread' || build?.state === 'running') return null;
+  if (build?.state === 'failed') {
+    return {
+      decision: BUILD_FAILS, from: 'devops', toRole, options: FAILS_OPTIONS, question: `The project ${buildWords(build)}, so this change is not live. What now?`,
+      why: 'Send it back if this change broke it, with the error from the build log. Wait if another request repairs it: I look again by myself, and ask how the release went once it builds.',
+    };
+  }
+  return { decision: IS_LIVE, from: 'devops', toRole, options: LIVE_OPTIONS, question: `${releaseQuestion(place, code)}${build?.state === 'unknown' ? ' I cannot see whether it builds: GitHub Actions is closed to my token. Look at that first.' : ''}`, why: 'The request closes, and the person who asked is told, only when it is really live.' };
+}
+
 async function release(i: JobInput): Promise<Apply> {
   const { request: r, got, host, db } = i;
   const { place, ask: askPlace, keep } = placeOfProject(i);
@@ -135,14 +159,15 @@ async function release(i: JobInput): Promise<Apply> {
   const { value: notes } = await writeNotes(i.chat, { title: r.title, needs });
   const toRole = await builderRole(db, r);
   const back = r.facts.rollbackCommit;
-  const code = host ? `${host.repo} on ${HOME_NAME[host.home]}` : undefined;
+  const code = codeAt(host);
+  const next = nextQuestion(await seeBuild(host), place, code, toRole);
   return async (tx, now) => {
     if (!(await keep(tx, now))) return false;
     await makeDoc(tx, now, 'rollback_point', 'devops', [`# Rollback point: ${now.title}`, host ? `Repository: ${host.repo}` : 'No repository is connected, so there is no commit to name.', ...(back ? [`Before this change the code was at **${back}**.`] : []), wayBack.wayBack, '## When to roll back', plan.rollback.when.map((w) => `- ${w}`).join('\n'), '## How', plan.rollback.how.map((h, n) => `${n + 1}. ${h}`).join('\n')].join('\n\n'), back ? `The code before this change: ${back.slice(0, 10)}. ${wayBack.wayBackShort}` : `When to roll back, and how. ${wayBack.wayBackShort}`);
     await makeDoc(tx, now, 'release_notes', 'devops', notesText(notes, releasePlanText(plan, { tests: hiddenOf(got.docs), place, ...(code ? { code } : {}) })), `${notes.headline}. With ${plural(plan.steps.length, 'step')} to put it live, each with its undo.`, { data: plan });
     await agentSays(tx, now, 'devops', 'DONE', `Wrote the release notes, ${plural(plan.steps.length, 'step')} to put it live and the way back.`, { kind: 'release_ready', tellJira: true });
-    await ask(tx, now, { decision: IS_LIVE, from: 'devops', toRole, options: LIVE_OPTIONS, question: releaseQuestion(place, code), why: 'The request closes, and the person who asked is told, only when it is really live.' });
-    await patchRequest(tx, now.id, { facts: withDone(now, 'release') });
+    if (next) await ask(tx, now, next);
+    await patchRequest(tx, now.id, { ...(next ? {} : FREE), facts: withDone(now, 'release') });
   };
 }
 export const releaseJob = (r: RequestRow): Job | null => (isDone(r, 'release') ? null : { name: 'release', agent: 'devops', starts: 'Writing the release steps, the way back and the release notes.', run: release });

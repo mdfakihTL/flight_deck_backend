@@ -1,13 +1,14 @@
 import type { Queryable } from '../db/db.js';
 import type { PublicUser } from '../users/usersRepo.js';
 import { takeBack } from './actions.js';
+import type { Build } from './builds.js';
 import {
   auditTotals, docCardsOf, feedEvents, lastEventsOf, listEvents, listRequests, openQuestionsOf, recentAudit,
   type AuditRow, type DocCard, type EventRow, type QuestionRow, type RequestRow, type StoryRow,
 } from './deliveryRepo.js';
 import { AI_SUBAGENTS, can, canSeeAll, has, infoOf, isAsker, isOver, MAIN_AGENTS, MAX_ATTEMPTS, seesDoc, type Actor, type Stage, type StepId } from './deliveryRules.js';
 import type { Engine } from './engine.js';
-import { packagesNow, seriousNow } from './facts.js';
+import { buildNow, packagesNow, seriousNow } from './facts.js';
 import { DEPTS, floorSettings, RUPEES_PER_MILLION, spendNow, spentThisMonth, type FloorSettings, type Spend } from './money.js';
 
 /**
@@ -59,6 +60,12 @@ function artifactsOf(cards: readonly DocCard[], me: PublicUser) {
   }));
 }
 
+/** Whether the change under review builds. The way to its log is for people who may see the code. */
+function buildFor(r: RequestRow, me: PublicUser): Pick<Build, 'state' | 'checks' | 'unread'> | null {
+  const build = buildNow(r);
+  return build && { state: build.state, checks: build.checks.map(({ url, ...c }) => ({ ...c, ...(url && has(me, 'see.codeDiff') ? { url } : {}) })), ...(build.unread ? { unread: true } : {}) };
+}
+
 interface Parts {
   question: QuestionRow | undefined;
   events: readonly EventRow[];
@@ -98,7 +105,7 @@ function requestItem(r: RequestRow, p: Parts, who: Actor, me: PublicUser, browse
       canStop: !isOver(r.stage) && (isAsker(who, r) || can(who, 'request.hold')), canReopen: r.stage === 'not_taken' && (isAsker(who, r) || can(who, 'request.hold')),
       canRetry: stepState === 'hold' && !r.on_hold && r.attempts >= MAX_ATTEMPTS && can(who, 'request.hold'),
       serious: seriousNow(r, p.cards.filter((c) => c.kind === 'scan_summary').at(-1)?.preview),
-      packages: packagesNow(r), canKeepTogether: r.stage === 'h0' && r.candidates.filter((c) => c.tag !== 'requested').length > 1,
+      packages: packagesNow(r), build: buildFor(r, me), canKeepTogether: r.stage === 'h0' && r.candidates.filter((c) => c.tag !== 'requested').length > 1,
       ...(r.split_from ? { splitFrom: r.split_from } : {}), ...(r.duplicate_of ? { duplicateOf: r.duplicate_of } : {}),
     },
   };

@@ -16,7 +16,8 @@ its code should live, makes the repository there, pushes approved code to it, an
    tests are never in it.
 5. **After the build** the code is on that branch, the spec pack is gone from it, and a pull request is open. The packages
    the code needs are in its `package.json` (see below).
-6. **When the reviewer approves at H4** (with a reason, if there are still serious findings), FlightDeck merges the pull request in a repository **it made**. In a repository of
+6. **When the reviewer approves at H4** (with a reason, if there are still serious findings, or if the change does not build),
+   FlightDeck merges the pull request in a repository **it made**. In a repository of
    the team’s it never merges: the pull request stays a draft, and the developer says when it is merged.
 7. **Every agent reads the project’s record before its next job**: where the code is, and what was pushed when. A later
    request about the same project works in the same repository.
@@ -90,6 +91,25 @@ happens only in repositories FlightDeck made that have a `package.json` in the m
 FlightDeck asks `registry.npmjs.org` and `api.npmjs.org`, without a login, and sends only the name of the package. It
 never installs or runs one. If npm does not answer, the job tries again and then waits for Resume.
 
+## Does it build?
+
+FlightDeck runs no code. It reads what the repository's own checks say about a commit: Vercel, or GitHub Actions if the
+project has them. It looks once a minute while a request waits at H4 or for the question after the release, and again
+when somebody decides.
+
+- **At H4** the review shows whether the change builds, in the app and on the item in Jira, with a link to the log for
+  those who may see the code. If it does not build, or the build is still running, approving needs a reason.
+- **In the test report** the state of the build stands in the text, because the Testing agent only reads the code.
+- **At the release** FlightDeck does not ask “is it live?” while the newest code of the main branch does not build. It asks
+  what now: *Send it back to Build* (paste the error from the build log) or *Wait until it builds*. While a build runs it
+  asks nothing. Once the code builds, also because of a later request, it asks the usual question by itself.
+- **No checks, no opinion.** A project without them, and one in CodeCommit, goes on as before.
+- **If the token may not read GitHub Actions,** FlightDeck goes by Vercel alone and says so at the review.
+  Without Vercel it says that it does not know, there and in the question at the release.
+- **When GitHub does not answer,** what was seen last counts. Nothing is ever called “builds” because nobody could look.
+- **A build that does not end** is named on the request after 20 minutes. What stays the same that long is looked at every
+  ten minutes, and at once when somebody decides.
+
 ## Where a project runs
 
 The tech lead answers once for each project. The question comes before the first branch, or at the release for a project
@@ -133,7 +153,8 @@ it at every start and never saves or prints it.
 
 1. GitHub → Settings → Developer settings → Fine-grained tokens. Owner: that organisation. Repositories: all of them,
    because the new ones do not exist yet. That is why the organisation should hold nothing else.
-2. Permissions: *Contents*, *Pull requests* and *Administration*, each read and write. Give it an end date.
+2. Permissions: *Contents*, *Pull requests* and *Administration*, each read and write, and *Commit statuses* and *Actions*,
+   read only, to see whether Vercel and GitHub Actions could build a change. Give it an end date.
 3. On Render set `GITHUB_TOKEN`, and `GITHUB_OWNER` to the organisation. Without `GITHUB_OWNER` new repositories belong to
    the account of the token.
 

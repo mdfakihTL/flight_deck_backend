@@ -1,3 +1,4 @@
+import { buildFrom, type BuildCheck } from '../src/delivery/builds.js';
 import type { CodeFile } from '../src/delivery/coder.js';
 import type { BranchCommit, CodeHome, CodeHost } from '../src/delivery/codeHost.js';
 import type { ChatOptions, OpenWebUIClient } from '../src/radar/openWebUI.js';
@@ -46,6 +47,12 @@ export const releasePlan = {
   summary: 'The job goes out with the next API release.', changes: [{ service: 'ECS service', what: 'A new daily task', kind: 'change', why: 'It sends the reminders' }], settings: [{ name: 'REMINDER_DAYS', secret: false, why: 'How many days before' }], database: [],
   steps: (['dev', 'uat', 'prod'] as const).map((env) => ({ env, what: `Deploy to ${env}`, who: 'DevOps', check: 'The task runs once', undo: 'Deploy the last version' })), rollback: { when: ['More than 1% of reminders fail'], how: ['Deploy the last version'] },
   watch: [{ what: 'Failed reminders', limit: 'More than 1% in an hour', tell: 'The fee team' }], cost: 'About ₹200 a month, assumed.', risks: [], assumptions: [],
+};
+export const vercelStep = (env: 'dev' | 'uat' | 'prod', what: string) => ({ env, what, who: 'Tech lead', check: 'The page opens', undo: 'Instant Rollback' });
+/** The same for a project that runs on Vercel. */
+export const vercelPlan = {
+  ...releasePlan, summary: 'Vercel builds main, and a person promotes it.', changes: [{ service: 'Vercel project', what: 'Connect the repository', kind: 'new', why: 'It runs there' }], database: [{ step: 'Add the table', undo: 'Drop it' }],
+  steps: [vercelStep('uat', 'Open the preview'), vercelStep('prod', 'Promote to Production')], rollback: { when: ['More than 1% of requests fail'], how: ['Instant Rollback to the deployment before'] },
 };
 const bug = { title: 'Receipt shows the wrong total', project: 'fees_api', steps: ['Open a receipt'], expected: 'The sum of the fees', actual: 'The late fee is missing', traced: 'likely', cause: 'The late fee is added after the total.', evidence: ['ReceiptService.total'], acceptance: ['Given a late fee When the receipt opens Then the total holds it'] };
 
@@ -122,6 +129,9 @@ export interface FakeRepo extends CodeHost {
   commits: BranchCommit[];
   merged: string[];
   refuseMerge?: Error;
+  /** What the repository's own checks say about a branch and about the base branch. Nobody checks anything by default. */
+  checks: (at: 'branch' | 'base') => BuildCheck[];
+  refuseChecks?: Error;
   /** Files on a branch that nobody is shown. */
   closed: Set<string>;
   /** The head of a branch, as it is now. */
@@ -145,7 +155,11 @@ export function fakeRepo(repo = 'tle/fees-api', files: Record<string, string> = 
   };
   const headOf = (branch: string): string => `h${[...(branches.get(branch) ?? [])].map(([p, c]) => `${p}:${c.length}`).join()}`;
   const me: FakeRepo = {
-    home: 'github', repo, files: base, branches, commits: [], merged: [], closed: new Set(), headOf,
+    home: 'github', repo, files: base, branches, commits: [], merged: [], closed: new Set(), headOf, checks: () => [],
+    build: async (commit) => {
+      if (me.refuseChecks) throw me.refuseChecks;
+      return buildFrom(commit ?? now(), me.checks(commit === undefined ? 'base' : 'branch'));
+    },
     push: (changed) => step(() => Object.entries(changed).forEach(([p, c]) => (c === null ? base.delete(p) : base.set(p, c)))),
     tree: async () => ({ commit: now(), paths: [...base.keys()], taken: [...base.keys()] }),
     read: async (path, commit) => (earlier.get(commit) ?? base).get(path) ?? null,

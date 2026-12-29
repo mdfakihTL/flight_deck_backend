@@ -133,6 +133,8 @@ export function createCodeCommitHost(cfg: { repo: string; baseBranch: string; re
       const files = (await differencesOf({ beforeCommitSpecifier, afterCommitSpecifier: head })).filter((f) => !f.path.startsWith(PACK_FOLDER));
       return sortChanges(head, await Promise.all(files.map(async (f, n) => ({ path: f.path, added: f.added, bytes: n < MAX_CHANGED_FILES ? ((await fileAt(f.path, head))?.fileContent ?? null) : null }))));
     },
+    // CodeCommit has no checks of its own on a commit.
+    build: async () => null,
     async origin(branch) {
       const head = await headOf(branch);
       if (!head) return null;

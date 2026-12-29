@@ -10,8 +10,9 @@ import {
 import {
   assertCan, can, infoOf, isAsker, isOver, labelOf, MAX_ATTEMPTS, MAX_RAISES_A_DAY, personId, Refused, signatureFor, type Actor, type Approval, type DocKind, type GateId, type Stage, type StoryStatus,
 } from './deliveryRules.js';
-import { seriousNow } from './facts.js';
-import { FAILING_OPTIONS, IS_LIVE, LIVE_OPTIONS, MERGED, MERGED_OPTIONS, STILL_FAILING } from './jobs/finish.js';
+import { buildWords, isInTheWay } from './builds.js';
+import { buildNow, seriousNow } from './facts.js';
+import { BUILD_FAILS, FAILING_OPTIONS, FAILS_OPTIONS, IS_LIVE, LIVE_OPTIONS, MERGED, MERGED_OPTIONS, STILL_FAILING, WAITS_FOR_BUILD, WHY_IT_WAITS } from './jobs/finish.js';
 import { assertOpen, change, close, enter, fixesOf, sendBack, withDone } from './moves.js';
 import { CODE_HOME } from './projects.js';
 import { RUNS_ON } from './runsOn.js';
@@ -161,9 +162,15 @@ async function assertNothingSerious(tx: Queryable, r: RequestRow, who: Actor): P
   if (r.stage !== 'h4') return;
   const reading = r.facts.serious ? undefined : (await docCardsOf(tx, [r.id])).filter((d) => d.kind === 'scan_summary').at(-1)?.preview;
   const n = seriousNow(r, reading).length;
-  if (n === 0) return;
-  const how = who.via === 'jira' ? 'comment `/approve` and, after it, a sentence on why it can be merged as it is' : 'say in a sentence why it can be merged as it is';
-  throw new Refused('bad_request', `This change has ${plural(n, 'serious finding')} that nobody fixed yet. Send it back to have that fixed, or ${how}.`);
+  if (n > 0) throw new Refused('bad_request', `This change has ${plural(n, 'serious finding')} that nobody fixed yet. Send it back to have that fixed, or ${sayWhy(who)}.`);
+}
+const sayWhy = (who: Actor): string => (who.via === 'jira' ? 'comment `/approve` and, after it, a sentence on why it can be merged as it is' : 'say in a sentence why it can be merged as it is');
+
+/** Nor is a change that does not build, or of which nobody knows yet. */
+function assertItBuilds(r: RequestRow, who: Actor): void {
+  const build = buildNow(r);
+  if (!isInTheWay(build)) return;
+  throw new Refused('bad_request', `This change ${buildWords(build)}. ${build.state === 'running' ? 'Wait for that' : 'Send it back to have that fixed'}, or ${sayWhy(who)}.`);
 }
 
 async function decideNow(tx: Queryable, r: RequestRow, who: Actor, g: GivenDecision): Promise<void> {
@@ -178,7 +185,10 @@ async function decideNow(tx: Queryable, r: RequestRow, who: Actor, g: GivenDecis
   const note = words(g.note);
   const needsNote = g.choice !== go && r.stage !== 'h6';
   if (needsNote && note.length < MIN_NOTE && !g.mergeWith) throw new Refused('bad_request', 'Say why in a few words, so the next person or agent knows what to do.');
-  if (g.choice === go && note.length < MIN_REASON) await assertNothingSerious(tx, r, who);
+  if (g.choice === go && note.length < MIN_REASON) {
+    await assertNothingSerious(tx, r, who);
+    assertItBuilds(r, who);
+  }
   const said = `${sig.label}: ${g.choice}${note ? ` — “${note}”` : ''}`;
   await personSays(tx, r, who, 'DECISION', said, { kind: 'signed', data: { gate: info.gate, signature: sig.key, choice: g.choice }, tech: `gate: ${info.gate}\nsignature: ${sig.key}\nby: ${personId(who)}` });
   await auditPerson(tx, who, { action: `${info.gate} · ${g.choice}`, target: r.id, result: 'ok', ...(info.gate === 'H6' ? { level: 3 } : {}), ...(note ? { detail: note } : {}) });
@@ -342,6 +352,11 @@ async function afterDecision(tx: Queryable, r: RequestRow, who: Actor, decision:
   const back = (text: string): Promise<void> => sendBack(tx, r, [{ text }], { byAgent: false, askedBy: by(who) });
   if (decision === MERGED) return option === MERGED_OPTIONS[0] ? patchRequest(tx, r.id, { merged: true, facts: withDone(r, 'merge') }) : back(rest || 'It could not be merged. Bring the branch up to date with the base branch.');
   if (decision === STILL_FAILING) return option === FAILING_OPTIONS[0] ? back(rest || 'It still does not do what was asked. Read the test evidence.') : patchRequest(tx, r.id, { facts: withDone(r, 'accepted_failing') });
+  if (decision === BUILD_FAILS && option === FAILS_OPTIONS[1]) return patchRequest(tx, r.id, { facts: withDone(r, WAITS_FOR_BUILD), last_error: WHY_IT_WAITS });
+  if (decision === BUILD_FAILS) {
+    if (rest.length < MIN_REASON) throw new Refused('bad_request', 'Add the error from the build log, so whoever builds it knows what to fix.');
+    return back(`The project does not build with this change in it. ${rest}`);
+  }
   if (decision === IS_LIVE && option === LIVE_OPTIONS[1]) return back(`Rolled back after the release. ${rest || 'Find out why from the test evidence and the alarms.'}`);
   if (decision === IS_LIVE) return close(tx, r, { stage: 'closed', outcome: 'Released and closed', text: `It is live. ${r.asked_by_name}, thank you for asking: the release notes say where to find it.` });
 }

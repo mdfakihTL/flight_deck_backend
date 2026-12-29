@@ -55,6 +55,7 @@ export async function ask(tx: Queryable, r: RequestRow, q: NewQuestion): Promise
 
 export const isDone = (r: Pick<RequestRow, 'facts'>, job: string): boolean => r.facts.done?.includes(job) ?? false;
 export const withDone = (r: Pick<RequestRow, 'facts'>, ...jobs: string[]): Facts => ({ ...r.facts, done: [...new Set([...(r.facts.done ?? []), ...jobs])] });
+export const withoutDone = (r: Pick<RequestRow, 'facts'>, job: string): Facts => ({ ...r.facts, done: (r.facts.done ?? []).filter((d) => d !== job) });
 
 /** What this round of rework has to put right, by story. */
 export const fixesOf = (r: Pick<RequestRow, 'facts' | 'rework_count'>): readonly { ref: string; text: string }[] => (r.rework_count > 0 ? (r.facts.fixes ?? []) : []);

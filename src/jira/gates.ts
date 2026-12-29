@@ -20,9 +20,9 @@ export const storiesOut = (r: Pick<RequestRow, 'stage' | 'previous_stage'>): boo
 const gateOf = (e: EventRow): string => (typeof e.data.gate === 'string' ? e.data.gate : (/^gate: (H\d)/m.exec(e.tech ?? '')?.[1] ?? ''));
 const opened = (e: EventRow, gate: GateId): boolean => e.kind === 'gate_open' && e.to_stage === gateStage(gate);
 
-/** What happened at this gate, oldest first: each time it opened, was signed, or a signature was taken back. At H3 also the Coding agent's readback. */
+/** What happened at this gate, oldest first: each time it opened, was signed, or a signature was taken back. At H3 also the Coding agent's readback, at H4 what became of the build. */
 export const gateEvents = (events: readonly EventRow[], gate: GateId): EventRow[] =>
-  events.filter((e) => opened(e, gate) || ((e.kind === 'signed' || e.kind === 'taken_back') && gateOf(e) === gate) || (gate === 'H3' && e.kind === 'readback'));
+  events.filter((e) => opened(e, gate) || ((e.kind === 'signed' || e.kind === 'taken_back') && gateOf(e) === gate) || (gate === 'H3' && e.kind === 'readback') || (gate === 'H4' && e.kind === 'build_seen' && gateOf(e) === gate));
 
 /** Goes up with everything that changes what the item says: the number of the newest of those lines. */
 export const gateVersion = (events: readonly EventRow[], gate: GateId): number => Number(gateEvents(events, gate).at(-1)?.id ?? 1);

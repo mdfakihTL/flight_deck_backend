@@ -10,6 +10,8 @@ import { createProjectMemoryClient } from './radar/projectMemory.js';
 import { countUsers } from './users/usersRepo.js';
 
 const RESUME_EVERY_MS = 5 * 60_000;
+/** A build takes a minute or two, and people wait for it at the review. */
+const BUILDS_EVERY_MS = 60_000;
 
 /** Start-up: settings, database, migrations, then listen. Render sends SIGTERM to stop. */
 async function main(): Promise<void> {
@@ -41,10 +43,12 @@ async function main(): Promise<void> {
 
   let schedule: ReturnType<typeof startDailyScheduler> | undefined;
   let waiting: NodeJS.Timeout | undefined;
+  let builds: NodeJS.Timeout | undefined;
   const stop = async (signal: string): Promise<void> => {
     app?.log.info({ signal }, 'shutting down');
     schedule?.stop();
     clearInterval(waiting);
+    clearInterval(builds);
     await app?.close();
     await db.close();
     process.exit(0);
@@ -61,6 +65,7 @@ async function main(): Promise<void> {
   if (ownDatabase) {
     pickUp();
     waiting = setInterval(pickUp, RESUME_EVERY_MS);
+    builds = setInterval(() => void app?.delivery.lookAtBuilds().catch((err: unknown) => app?.log.error({ err }, 'could not look at the builds')), BUILDS_EVERY_MS);
   }
   app.jiraSync?.start();
 

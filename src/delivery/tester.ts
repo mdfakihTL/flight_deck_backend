@@ -317,13 +317,14 @@ export interface StoryCheck {
 const RESULT = { met: 'Met', not_met: 'Not met', cannot_tell: 'A person must look' } as const;
 
 /** For everybody: need by need, never test by test, because the build side reads it too. */
-export function reportText(about: { id: string; title: string; version: number; round: number }, checks: readonly StoryCheck[]): string {
+export function reportText(about: { id: string; title: string; version: number; round: number; builds?: string }, checks: readonly StoryCheck[]): string {
   const total = checks.reduce((n, c) => n + c.findings.tests.total, 0);
   const met = checks.reduce((n, c) => n + c.findings.tests.met, 0);
   return [
     `# Test evidence: ${about.title}`,
     `**${about.id}** · version ${about.version} · ${met} of ${total} hidden acceptance tests met`,
     '> The Testing agent read the code against the hidden tests. Nothing was run: FlightDeck has no dev or UAT environment of this application. Run the test plan there before you accept.',
+    ...(about.builds ? [`**${about.builds}** That is what the repository’s own checks say.`] : []),
     ...checks.flatMap((c) => [
       `## ${c.ref}: ${c.title}`,
       c.findings.summary,

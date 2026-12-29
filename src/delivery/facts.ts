@@ -1,4 +1,5 @@
 import type { BugReport } from './bugs.js';
+import type { Build } from './builds.js';
 import type { ContextPack } from './devops.js';
 import type { NewPackage } from './packageList.js';
 import type { Research } from './research.js';
@@ -36,6 +37,8 @@ export interface Facts {
   serious?: Serious[];
   /** The packages the change brings, as the reviewer sees them. Set once FlightDeck looked. */
   packages?: NewPackage[];
+  /** What the repository's own checks said last about the commit that is reviewed. */
+  build?: Build;
   /** The branch moved after the review: it is read again as it is now, and reviewed again. */
   reread?: boolean;
   /** The base commit before the merge: where a roll back goes. */
@@ -52,3 +55,6 @@ export const seriousNow = (r: { stage: string; facts: Facts }, reading = ''): Se
 
 /** What the approval at H4 adds to package.json. Empty at every other step. */
 export const packagesNow = (r: { stage: string; facts: Facts }): NewPackage[] => (r.stage === 'h4' ? (r.facts.packages ?? []) : []);
+
+/** Whether the change that waits for its review builds. Null at every other step, while nobody knows, and when it was said about an older commit. */
+export const buildNow = (r: { stage: string; facts: Facts }): Build | null => (r.stage === 'h4' && r.facts.build && r.facts.build.commit === r.facts.head ? r.facts.build : null);

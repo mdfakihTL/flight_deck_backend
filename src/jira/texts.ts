@@ -1,6 +1,7 @@
 import type { DocRow, EventRow, QuestionRow, RequestRow, StoryRow } from '../delivery/deliveryRepo.js';
 import { AGENT_NAME, infoOf, gateStage, rolesWith, type DocKind, type GateId } from '../delivery/deliveryRules.js';
-import { packagesNow, seriousNow } from '../delivery/facts.js';
+import { buildWords, isInTheWay } from '../delivery/builds.js';
+import { buildNow, packagesNow, seriousNow } from '../delivery/facts.js';
 import { packagesText } from '../delivery/packageList.js';
 import { plural } from '../delivery/say.js';
 import type { Analysis } from '../delivery/specs.js';
@@ -90,10 +91,12 @@ const HOW: Readonly<Record<GateId, readonly string[]>> = {
   H6: ['To release: move this item to Done, or comment `/approve`. It stays open until both have signed.', 'Not now: comment `/changes` and why. It stays ready.'],
 };
 
-/** At the review, while the security reading warns, a yes needs its reason: then moving the item is not enough. */
+/** At the review, while the security reading warns or the change does not build, a yes needs its reason: then moving the item is not enough. */
 const howTo = (r: RequestRow, gate: GateId, docs: GateDocs): readonly string[] => {
   const n = gate === 'H4' ? seriousNow(r, docs.of('scan_summary')?.preview).length : 0;
-  return n === 0 ? HOW[gate] : [`**This change has ${plural(n, 'serious finding')}.** To approve and merge it all the same, comment \`/approve\` and the reason. Moving this item to Done does not count here.`, ...HOW[gate].slice(1)];
+  const build = gate === 'H4' ? buildNow(r) : null;
+  const wrong = [...(n > 0 ? [`This change has ${plural(n, 'serious finding')}.`] : []), ...(isInTheWay(build) ? [`This change ${buildWords(build)}.`] : [])];
+  return wrong.length === 0 ? HOW[gate] : [`**${wrong.join(' ')}** To approve and merge it all the same, comment \`/approve\` and the reason. Moving this item to Done does not count here.`, ...HOW[gate].slice(1)];
 };
 
 const TAG = { exists: 'exists already', partly: 'exists in part', requested: 'asked for already', new: 'new' } as const;
