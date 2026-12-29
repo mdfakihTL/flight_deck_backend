@@ -91,6 +91,7 @@ describe('asked three times, and still no proof', () => {
   it('never passes with a serious worry about a file of others: that sends nothing back, and a person must look', async () => {
     const { value } = await check(asking(reply({ security: [{ ...worry, file: 'app/old.py' }] })).chat);
     expect(value).toMatchObject({ verdict: 'unsure', findings: { security: [] } });
+    expect(value.findings.elsewhere).toBe(true);
     expect(value.findings.summary).toBe('Read in full. A high worry about app/old.py, which is not part of this change: Anybody may post. A person must look.');
     // Shown in a file it opened: taken the first time, and handled the same.
     const shownAt = asking(reply({ security: [{ ...worry, file: model.path, quote: inModel.quote }] }));

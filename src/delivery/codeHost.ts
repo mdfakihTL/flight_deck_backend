@@ -2,6 +2,7 @@ import type { Build } from './builds.js';
 import type { CodeFile } from './coder.js';
 import { Refused } from './deliveryRules.js';
 import { holdsKey, isPrivate, staysClosed } from './repoRules.js';
+import type { CodeRuns } from './runs.js';
 
 /**
  * Where code lives, and what FlightDeck does there. GitHub (githubHome.ts) and TLE's in-house AWS CodeCommit
@@ -82,6 +83,8 @@ export interface CodeHost {
   merge: (branch: string, head: string, message: string) => Promise<void>;
   /** What the repository's own checks say about a commit, or about the base branch as it is now. Null when nothing checks it. */
   build: (commit?: string) => Promise<Build | null>;
+  /** Runs the code for real. Unset: nothing can do that here. */
+  readonly runs?: CodeRuns;
 }
 
 export interface NewRepository {
@@ -111,6 +114,9 @@ export const MAX_FILE_BYTES = 200_000;
 const SKIP = /(^|\/)(node_modules|vendor|dist|build|\.git|\.next|coverage|storage|public\/assets)\/|\.(png|jpe?g|gif|webp|svg|ico|woff2?|ttf|eot|pdf|zip|gz|mp4|mp3|map|lock|min\.js)$/i;
 
 export const readable = (paths: readonly string[]): string[] => paths.filter((p) => !SKIP.test(p) && !isPrivate(p)).slice(0, MAX_PATHS);
+/** What agents are offered. What FlightDeck puts there to run the project says nothing about it; a reviewer still sees who changed it. */
+const RUNNER = /^\.github\/(flightdeck\/|workflows\/flightdeck(-tests)?\.yml$)/;
+export const offered = (paths: readonly string[]): string[] => readable(paths.filter((p) => !RUNNER.test(p)));
 
 /** A file's words, or null for a picture, a program, or a file with a key or a password in it. */
 export function asText(path: string, bytes: Uint8Array): string | null {

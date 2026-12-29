@@ -22,7 +22,7 @@ job at a time on a request, checks the answer, and moves the request on or stops
 | **Specs & Architect** | BRD; tech spec, stories, unit tests to write first, test plan. For a new application also the architecture | Quotes are really in the request; every must and should has a story; no circular waits; inside the fence the BRD names; only standards that exist | Approve |
 | **AWS DevOps** | `context.md`; the release plan | Every environment in order, every step with an undo, India regions only, no claim that something was done | Touch AWS. It has no access; people carry out the steps |
 | **Coding** | Read back its plan; choose files to read | Starts only after `/confirm` from the person who asked | Work outside the story branch |
-| **Testing** | Read the code against the hidden tests | “Met” needs a quote that is really in the code; no words of a hidden test in what it tells the build side; the verdict is worked out by code | Run code. Its verdict comes from reading |
+| **Testing** | Read the code against the hidden tests, turn them into programs for GitHub Actions, say why one failed | “Met” needs a quote that is really in the code; no words of a hidden test in what it tells the build side; the verdict is worked out by code | Run code itself: GitHub Actions does, away from FlightDeck ([testing.md](testing.md)) |
 | **Context Agent** | Check whether a repository changed since it was last read | | Write to a repository |
 
 ## The subagents

@@ -53,6 +53,10 @@ export async function ask(tx: Queryable, r: RequestRow, q: NewQuestion): Promise
   await agentSays(tx, r, q.from, 'UNABLE', q.question, { to: 'people', kind: 'asked', tellJira: true, tech: `type: UNABLE\nneeds: an answer from the ${role}${q.why ? `\nwhy: ${q.why}` : ''}`, feed: { tone: 'warn', text: `${AGENT_NAME[q.from]} has a question for the ${role} on ${r.id}.` } });
 }
 
+/** The change is on GitHub, and is run there before its review. */
+export const PUBLISHED = 'published';
+/** The hidden tests are out to be run. */
+export const TRYING = 'trying';
 export const isDone = (r: Pick<RequestRow, 'facts'>, job: string): boolean => r.facts.done?.includes(job) ?? false;
 export const withDone = (r: Pick<RequestRow, 'facts'>, ...jobs: string[]): Facts => ({ ...r.facts, done: [...new Set([...(r.facts.done ?? []), ...jobs])] });
 export const withoutDone = (r: Pick<RequestRow, 'facts'>, job: string): Facts => ({ ...r.facts, done: (r.facts.done ?? []).filter((d) => d !== job) });
@@ -64,24 +68,31 @@ export interface Fix {
   /** The story to do again; every open story when it is not known which. */
   ref?: string;
   text: string;
+  /** For the case file, which people read who may not see the code. */
+  said?: string;
 }
 
 /** Back to Build with what is wrong. After a merge the work goes on a branch of its own. */
-export async function sendBack(tx: Queryable, r: RequestRow, fixes: readonly Fix[], o: { byAgent: boolean; askedBy: { id: number | null; name: string } }): Promise<void> {
+export async function sendBack(tx: Queryable, r: RequestRow, fixes: readonly Fix[], o: { byAgent: false | 'run' | 'tests'; askedBy: { id: number | null; name: string } }): Promise<void> {
   const live = (await listStories(tx, r.id)).filter((s) => s.status !== 'removed');
-  const forStory = live.map((s) => ({ ref: s.ref, text: fixes.filter((f) => f.ref === undefined || f.ref === s.ref).map((f) => f.text).join('\n') })).filter((f) => f.text);
+  const each = live.map((s) => ({ ref: s.ref, own: fixes.filter((f) => f.ref === undefined || f.ref === s.ref) })).filter((f) => f.own.some((x) => x.text));
+  const forStory = each.map((f) => ({ ref: f.ref, text: f.own.map((x) => x.text).join('\n') }));
+  const said = each.map((f) => `${f.ref}: ${f.own.map((x) => x.said ?? x.text).join('\n')}`).join('\n');
   const again = r.merged;
+  // Counted apart: what a run found before the review takes nothing from the rounds of the hidden tests after it.
+  const [autoRounds, runRounds] = [r.facts.autoRounds ?? 0, r.facts.runRounds ?? 0];
+  const rounds = { false: { autoRounds: 0, runRounds: 0 }, run: { autoRounds, runRounds: runRounds + 1 }, tests: { autoRounds: autoRounds + 1, runRounds: 0 } }[`${o.byAgent}`];
   const back: RequestPatch = {
-    rework_count: r.rework_count + 1, facts: { ...r.facts, fixes: forStory, autoRounds: o.byAgent ? (r.facts.autoRounds ?? 0) + 1 : 0 },
+    rework_count: r.rework_count + 1, facts: { ...r.facts, fixes: forStory, ...rounds },
     ...(again ? { branch: branchName(r, true), pull_url: null, merged: false } : {}),
   };
   // What was merged is in the repository now: the next round reads it there.
   if (again) await tx.query("UPDATE delivery_code SET status = 'approved' WHERE request_id = $1 AND status = 'checked'", [r.id]);
-  if (r.build_way === 'B') for (const f of forStory) await askCode(tx, { requestId: r.id, ref: f.ref, feedback: f.text, askedBy: o.askedBy.id, askedByName: o.askedBy.name, autoRound: o.byAgent ? (r.facts.autoRounds ?? 0) + 1 : 0 });
+  if (r.build_way === 'B') for (const f of forStory) await askCode(tx, { requestId: r.id, ref: f.ref, feedback: f.text, askedBy: o.askedBy.id, askedByName: o.askedBy.name, autoRound: o.byAgent === 'run' ? rounds.runRounds : rounds.autoRounds });
   // Tested once, they were done. They are in work again, here and in Jira.
   for (const f of forStory) await updateStory(tx, r.id, f.ref, { status: 'doing' });
   await enter(tx, r, 'build', back);
-  await controlSays(tx, r, 'NOTE', r.build_way === 'B' ? 'coding' : (r.builder ?? 'developer'), `Back to Build${again ? ` on ${back.branch ?? 'a fix branch'}` : ''}. ${forStory.map((f) => `${f.ref}: ${f.text}`).join('\n')}`.slice(0, 1_900), { kind: 'sent_back', feed: { tone: 'warn', text: `${r.id} goes back to Build (round ${r.rework_count + 1}).` } });
+  await controlSays(tx, r, 'NOTE', r.build_way === 'B' ? 'coding' : (r.builder ?? 'developer'), `Back to Build${again ? ` on ${back.branch ?? 'a fix branch'}` : ''}. ${said}`.slice(0, 1_900), { kind: 'sent_back', feed: { tone: 'warn', text: `${r.id} goes back to Build (round ${r.rework_count + 1}).` } });
 }
 
 export const assertOpen = (r: RequestRow): void => {

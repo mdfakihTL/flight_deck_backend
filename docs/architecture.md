@@ -30,8 +30,8 @@ step.**
 | Research | Requirements | The write-up: problem, owner, size, projects | **H1** product owner: open, merge or close |
 | Specs | Specs & Architect, UX/UI, Testing | BRD, mockup, tech spec with stories, test plan, hidden tests | **H2** product owner and tech lead; the stories go to Jira |
 | Branch | AWS DevOps, Context Agent | Story branch with the spec pack and `context.md` | **H3** a developer: `/agent build`, or builds it by hand |
-| Build | Coding | Code and unit tests, new packages, scan summary, pull request | **H4** a reviewer who did not build it |
-| Test | Testing | Evidence against the hidden tests, “how to check it” guide | **H5** QA, and the person who asked |
+| Build | Coding | Code and unit tests, new packages, scan summary, pull request. GitHub Actions installs, migrates, tests, builds and starts it | **H4** a reviewer who did not build it |
+| Test | Testing | The hidden tests run against the started project ([testing.md](testing.md)), the evidence, “how to check it” guide | **H5** QA, and the person who asked |
 | | | | **H6** developer and manager |
 | Release | AWS DevOps | Release notes, steps to go live, the way back | A person says that it is live; the request closes |
 

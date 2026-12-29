@@ -1,0 +1,54 @@
+# Written by FlightDeck, which puts its own version back when somebody changes this file.
+# On every push it installs, migrates, checks, tests, builds and starts the project on a throwaway machine with a
+# throwaway Postgres. Please give it no secrets: everybody who can push here could read them.
+name: FlightDeck run
+on:
+  push:
+    branches: ['BASE_BRANCH', 'feature/**', 'fix/**']
+permissions:
+  contents: read
+concurrency:
+  group: flightdeck-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  run:
+    name: FlightDeck run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Give the project a user of its own
+        # It can change neither what runs it nor read what is not meant for it.
+        run: node .github/flightdeck/run.mjs apart
+      - name: Install the packages
+        id: install
+        run: node "$RUNNER_TEMP/run.mjs" install
+      - name: Set up the database
+        id: database
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node "$RUNNER_TEMP/run.mjs" database
+      - name: Check the types
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node "$RUNNER_TEMP/run.mjs" types
+      - name: Run the unit tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node "$RUNNER_TEMP/run.mjs" tests
+      - name: Build it
+        id: build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node "$RUNNER_TEMP/run.mjs" build
+      - name: Start it and open every page
+        if: ${{ !cancelled() && steps.database.outcome == 'success' && steps.build.outcome == 'success' }}
+        run: node "$RUNNER_TEMP/run.mjs" start

@@ -12,6 +12,8 @@ import { agentSays, FREE, plural } from '../say.js';
 import { checkCode, feedbackFrom, guideText, reportText, TestPlanSchema, writeGuide, type StoryCheck, type TestCase, type TestPlan } from '../tester.js';
 import { RELEASE_PLACE, releaseQuestion, type RunsOn } from '../runsOn.js';
 import { placeOfProject } from './place.js';
+import { ranWords } from './ran.js';
+import { tryJob } from './tries.js';
 import { builtFiles } from './versions.js';
 import { makeDoc, newest, nextVersion, type Apply, type Job, type JobInput } from './job.js';
 
@@ -102,15 +104,18 @@ async function judge(i: JobInput): Promise<Apply> {
   // The base branch, with this change and everything else in it.
   const build = known(await seeBuild(i.host));
   const builds = build ? `The project with this change in it ${buildWords(build)}.` : '';
-  const report = reportText({ id: r.id, title: r.title, version: nextVersion(got.docs, 'test_report'), round: r.rework_count + 1, builds }, checks);
-  const words = `${build?.state === 'failed' ? `${builds} ` : ''}${checks.reduce((n, c) => n + c.findings.tests.met, 0)} of ${checks.reduce((n, c) => n + c.findings.tests.total, 0)} hidden tests met, by reading the code. Nothing was run.`;
+  const sum = (of: (c: StoryCheck) => number): number => checks.reduce((n, c) => n + of(c), 0);
+  const [met, total, tried] = [sum((c) => c.findings.tests.met), sum((c) => c.findings.tests.total), r.facts.notTried ? 0 : sum((c) => c.findings.tests.ran ?? 0)];
+  const how = tried ? `${tried === total ? 'All' : tried} of them ${tried === 1 ? 'was' : 'were'} run against the started project${tried < total ? ', the others were judged by reading the code' : ''}.` : `They were read against the code, and none was run: ${r.facts.notTried ?? 'nobody could'}.`;
+  const report = reportText({ id: r.id, title: r.title, version: nextVersion(got.docs, 'test_report'), round: r.rework_count + 1, builds, ran: ranWords(r.facts), tried: `${met} of ${total} hidden tests are met. ${how}` }, checks);
+  const words = `${build?.state === 'failed' ? `${builds} ` : ''}${met} of ${total} hidden tests met. ${how}`;
   // A failing build is never called ready: it goes back by itself, and then a person decides.
   const again = failed.length > 0 && !isDone(r, 'accepted_failing');
   if (again) {
     return async (tx, now) => {
       await makeDoc(tx, now, 'test_report', 'testing', report, words);
       await agentSays(tx, now, 'testing', 'DONE', `Found a problem in ${failed.map((c) => c.ref).join(', ')}. The evidence is attached.`, { kind: 'test_failed', tellJira: true });
-      if ((now.facts.autoRounds ?? 0) < MAX_AUTO_ROUNDS && now.build_way === 'B') return sendBack(tx, now, failed.map((c) => ({ ref: c.ref, text: feedbackFrom(c.findings) })), { byAgent: true, askedBy: { id: null, name: 'Testing agent' } });
+      if ((now.facts.autoRounds ?? 0) < MAX_AUTO_ROUNDS && now.build_way === 'B') return sendBack(tx, now, failed.map((c) => ({ ref: c.ref, text: feedbackFrom(c.findings) })), { byAgent: 'tests', askedBy: { id: null, name: 'Testing agent' } });
       return ask(tx, now, { decision: STILL_FAILING, from: 'testing', toRole: 'tech_lead', options: FAILING_OPTIONS, question: `${failed.map((c) => `${c.ref}: ${feedbackFrom(c.findings).split('\n')[0] ?? 'not met'}`).join(' ')} ${now.build_way === 'B' ? 'The Coding agent tried again and it is still not right.' : 'It was built by hand.'} What now?`.slice(0, 900) });
     };
   }
@@ -129,6 +134,9 @@ export async function testJob(db: Queryable, r: RequestRow): Promise<Job | null>
   if (!isDone(r, 'merge')) return { name: 'merge', agent: 'testing', starts: 'Taking the approved change into the base branch.', plain: true, run: merge };
   const due = (await listCode(db, r.id)).find((c) => c.status === 'written');
   if (due) return { name: `check ${due.story_ref} v${due.version}`, agent: 'testing', starts: `Reading ${due.story_ref} against its hidden tests.`, about: { title: r.title, plain: due.summary }, run: (i) => check(i, due) };
+  const run = tryJob(r, (i, story) => testsFor(story, hiddenOf(i.got.docs)));
+  if (run === 'wait') return null;
+  if (run) return run;
   return { name: 'judge', agent: 'testing', starts: 'Putting the evidence together.', plain: true, run: judge };
 }
 

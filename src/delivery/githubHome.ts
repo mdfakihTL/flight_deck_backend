@@ -1,6 +1,9 @@
 import { isTimeout, readCapped, UpstreamError, type Fetch } from '../radar/upstream.js';
 import { buildFrom, type BuildCheck, type BuildState } from './builds.js';
-import { asText, assertFree, assertOurs, isSigned, MAX_CHANGED_FILES, MAX_FILE_BYTES, nameTaken, PACK_FOLDER, readable, signed, sortChanges, type CodeHome, type CodeHost, type MadeRepository, type NewRepository } from './codeHost.js';
+import { arr, obj, orClosed, orNull, str, type Obj } from './githubAnswers.js';
+import { createGitHubRuns } from './githubRuns.js';
+import { runBlobs } from './runFiles.js';
+import { asText, assertFree, assertOurs, isSigned, MAX_CHANGED_FILES, MAX_FILE_BYTES, nameTaken, offered, PACK_FOLDER, readable, signed, sortChanges, type CodeHome, type CodeHost, type MadeRepository, type NewRepository } from './codeHost.js';
 
 /** GitHub as a home for code, through its API. A change arrives as a branch and a pull request. */
 
@@ -18,10 +21,6 @@ const FIRST_COMMIT_WAIT_MS = 750;
 /** Git's mode for a symbolic link. */
 const LINK = '120000';
 
-type Obj = Record<string, unknown>;
-const obj = (v: unknown): Obj => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Obj) : {});
-const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
-const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const pathIn = (p: string): string => p.split('/').map(encodeURIComponent).join('/');
 const pause = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
@@ -68,21 +67,8 @@ function caller(token: string, fetchImpl: Fetch): Call {
   };
 }
 
-const orNull = async (work: Promise<unknown>): Promise<unknown> =>
-  work.catch((e: unknown) => {
-    if (e instanceof UpstreamError && e.status === 404) return null;
-    throw e;
-  });
-
-/** Null when the token may not see it. */
-const orClosed = async (work: Promise<unknown>): Promise<unknown> =>
-  work.catch((e: unknown) => {
-    if (e instanceof UpstreamError && (e.status === 403 || e.status === 404)) return null;
-    throw e;
-  });
-
-/** Written by Vercel when somebody may comment on a preview: it says nothing about the code. */
-const NO_CHECK = /^Vercel Preview Comments$/i;
+/** Written by Vercel when somebody may comment on a preview, and the run of the hidden tests: neither says whether it builds. */
+const NO_CHECK = /^(?:Vercel Preview Comments|FlightDeck tests\b.*)$/i;
 const STATUS_IS: Readonly<Record<string, BuildState>> = { success: 'passed', pending: 'running', failure: 'failed', error: 'failed' };
 /** A run that was skipped, or that has no opinion, is left out. */
 const ENDED_IS: Readonly<Record<string, BuildState>> = { success: 'passed', failure: 'failed', timed_out: 'failed', cancelled: 'failed', action_required: 'failed', startup_failure: 'failed' };
@@ -106,13 +92,14 @@ export function createGitHubHost(cfg: { repo: string; token: string; baseBranch:
   return {
     home: 'github',
     repo: cfg.repo,
+    runs: createGitHubRuns(cfg, call, fetchImpl),
     async tree() {
       const commit = await headOf(cfg.baseBranch);
       if (!commit) throw new UpstreamError('github', `There is no branch “${cfg.baseBranch}” in the repository.`, 404);
       const t = obj(await call('GET', `/git/trees/${commit}?recursive=1`));
       const blobs = arr(t.tree).map(obj).filter((x) => x.type === 'blob' && str(x.path));
       // A link could point at a file that stays closed, so it is taken but never read.
-      return { commit, taken: blobs.map((x) => str(x.path)), paths: readable(blobs.filter((x) => x.mode !== LINK).map((x) => str(x.path))) };
+      return { commit, taken: blobs.map((x) => str(x.path)), paths: offered(blobs.filter((x) => x.mode !== LINK).map((x) => str(x.path))) };
     },
     read,
     async commit(c) {
@@ -136,7 +123,9 @@ export function createGitHubHost(cfg: { repo: string; token: string; baseBranch:
     async changes(branch) {
       const head = await headOf(branch);
       if (!head) return null;
-      const files = arr(obj(await call('GET', `/compare/${pathIn(cfg.baseBranch)}...${head}`)).files).map(obj).filter((f) => f.status !== 'removed' && !str(f.filename).startsWith(PACK_FOLDER));
+      // What FlightDeck puts there to run the project is nobody's change, as long as it is word for word FlightDeck's.
+      const own = runBlobs(cfg.baseBranch);
+      const files = arr(obj(await call('GET', `/compare/${pathIn(cfg.baseBranch)}...${head}`)).files).map(obj).filter((f) => f.status !== 'removed' && !str(f.filename).startsWith(PACK_FOLDER) && own.get(str(f.filename)) !== str(f.sha));
       return sortChanges(head, await Promise.all(files.map(async (f, n) => {
         const path = str(f.filename);
         const there = n < MAX_CHANGED_FILES ? obj(await at(path, head)) : {};

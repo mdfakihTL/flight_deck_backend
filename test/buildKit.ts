@@ -19,9 +19,10 @@ export interface AtReview {
   say: (who: 'farah' | 'kabir', text: string) => ReturnType<Kit['act']>;
 }
 /** Up to its review. `first`: what the checks say from the start. */
-export async function atReview(first: BuildState | null = null): Promise<AtReview> {
+/** `prepare`: what is so in the repository before the build starts. */
+export async function atReview(first: BuildState | null = null, prepare: (repo: FakeRepo) => void = () => undefined, over: Parameters<typeof fakeChat>[0] = {}): Promise<AtReview> {
   const home = fakeHome();
-  const kit = await floorKit({ codeHomes: { github: home } }, fakeChat(newApp));
+  const kit = await floorKit({ codeHomes: { github: home } }, fakeChat({ ...newApp, ...over }));
   const { id } = await kit.to('h2');
   await kit.gate('rohan', id, 'Approve');
   await kit.gate('farah', id, 'Approve');
@@ -31,6 +32,7 @@ export async function atReview(first: BuildState | null = null): Promise<AtRevie
   const repo = home.repos.get('tle/desk-flow');
   if (!repo) throw new Error('no repository was made');
   if (first) repo.checks = () => [vercel(first)];
+  prepare(repo);
   await kit.ok('kabir', id, 'build');
   await kit.ok('kabir', id, 'confirm');
   return { id, repo, kit, say };

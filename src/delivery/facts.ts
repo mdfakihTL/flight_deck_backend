@@ -3,6 +3,7 @@ import type { Build } from './builds.js';
 import type { ContextPack } from './devops.js';
 import type { NewPackage } from './packageList.js';
 import type { Research } from './research.js';
+import type { RunStep } from './runs.js';
 import type { Readiness, TechSpec } from './specs.js';
 
 /** Something in the change that somebody could misuse, as the reviewer is told of it: no code in it. */
@@ -10,6 +11,42 @@ export interface Serious {
   severity: 'critical' | 'high';
   file: string;
   problem: string;
+}
+
+/** How waiting for GitHub Actions ended. Only `passed` and `failed` say something about the code. */
+export type RunEnd = 'passed' | 'failed' | 'broken' | 'none' | 'late' | 'closed';
+/** The code of this change, run for real before the review. */
+export interface RunFact {
+  /** The commit that is run. */
+  head: string;
+  /** When FlightDeck began to wait. */
+  since: number;
+  /** People wrote it, so it is never sent back by itself. */
+  byHand: boolean;
+  ended?: RunEnd;
+  job?: string;
+  url?: string;
+  passed?: RunStep[];
+  failed?: RunStep[];
+  /** These found nothing to do, so nobody says that they went well. */
+  nothing?: RunStep[];
+  /** Nobody could read the log, so what it lacks is not known. */
+  unread?: true;
+  /** What went wrong, to compare the next round with. */
+  mark?: string;
+  /** What went wrong in the round before this one. */
+  was?: string;
+}
+/** The hidden tests, run against the started project after the merge. */
+export interface TriesFact {
+  mark: string;
+  since: number;
+  /** Opens the answer. For this one run only. */
+  key: string;
+  /** The tests as they were sent, packed. */
+  tests: string;
+  ended?: RunEnd;
+  job?: string;
 }
 
 /** What each agent worked out, as data, for the agents after it. Kept with the request; people read the documents. */
@@ -23,8 +60,10 @@ export interface Facts {
   done?: string[];
   /** What people asked to be different, newest last. */
   feedback?: string[];
-  /** Rounds in which the Testing agent sent the code back by itself since a person last decided. */
+  /** Rounds in which the hidden tests sent the code back by themselves since a person last did. */
   autoRounds?: number;
+  /** The same for the runs before the review. They start again with every review. */
+  runRounds?: number;
   /** What the next build round has to fix, by story; empty when everything is built for the first time. */
   fixes?: { ref: string; text: string }[];
   /** The smoke and load test runs asked for with /agent test. */
@@ -39,6 +78,12 @@ export interface Facts {
   packages?: NewPackage[];
   /** What the repository's own checks said last about the commit that is reviewed. */
   build?: Build;
+  run?: RunFact;
+  /** Why the code was not run, as the end of a sentence. */
+  notRun?: string;
+  tries?: TriesFact;
+  /** Why the hidden tests were only read, as the end of a sentence. */
+  notTried?: string;
   /** The branch moved after the review: it is read again as it is now, and reviewed again. */
   reread?: boolean;
   /** The base commit before the merge: where a roll back goes. */

@@ -93,13 +93,13 @@ never installs or runs one. If npm does not answer, the job tries again and then
 
 ## Does it build?
 
-FlightDeck runs no code. It reads what the repository's own checks say about a commit: Vercel, or GitHub Actions if the
-project has them. It looks once a minute while a request waits at H4 or for the question after the release, and again
+FlightDeck's server runs no code. GitHub Actions does, in the project's own repository: see [testing.md](testing.md). Here
+FlightDeck reads what all checks say about a commit: Vercel's, its own run (“FlightDeck run”) and any other. It looks once a minute while a request waits at H4 or for the question after the release, and again
 when somebody decides.
 
 - **At H4** the review shows whether the change builds, in the app and on the item in Jira, with a link to the log for
   those who may see the code. If it does not build, or the build is still running, approving needs a reason.
-- **In the test report** the state of the build stands in the text, because the Testing agent only reads the code.
+- **In the test report** the state of the build stands in the text, next to what came of running the code and the hidden tests.
 - **At the release** FlightDeck does not ask “is it live?” while the newest code of the main branch does not build. It asks
   what now: *Send it back to Build* (paste the error from the build log) or *Wait until it builds*. While a build runs it
   asks nothing. Once the code builds, also because of a later request, it asks the usual question by itself.
@@ -153,8 +153,9 @@ it at every start and never saves or prints it.
 
 1. GitHub → Settings → Developer settings → Fine-grained tokens. Owner: that organisation. Repositories: all of them,
    because the new ones do not exist yet. That is why the organisation should hold nothing else.
-2. Permissions: *Contents*, *Pull requests* and *Administration*, each read and write, and *Commit statuses* and *Actions*,
-   read only, to see whether Vercel and GitHub Actions could build a change. Give it an end date.
+2. Permissions: *Contents*, *Pull requests*, *Administration*, *Workflows* and *Actions*, each read and write, and *Commit
+   statuses*, read only. *Workflows* lets FlightDeck add what runs the code, *Actions* lets it start the hidden tests and read
+   the results. Without them it goes on, but nothing is run and the test report says so. Give it an end date.
 3. On Render set `GITHUB_TOKEN`, and `GITHUB_OWNER` to the organisation. Without `GITHUB_OWNER` new repositories belong to
    the account of the token.
 

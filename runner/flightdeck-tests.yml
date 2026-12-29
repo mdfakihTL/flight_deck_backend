@@ -1,0 +1,54 @@
+# Written by FlightDeck, which puts its own version back when somebody changes this file.
+# Runs the Testing agent's acceptance tests against the running project. Whoever builds must not know them: they come with
+# the call that starts this and are in no log, and the project itself runs as another user, who cannot read them.
+name: FlightDeck tests
+run-name: FlightDeck tests ${{ inputs.mark }}
+on:
+  workflow_dispatch:
+    inputs:
+      mark:
+        description: Which run of FlightDeck this is
+        required: true
+        type: string
+      key:
+        description: Seals the answer
+        required: true
+        type: string
+      tests:
+        description: The tests, packed
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  tests:
+    name: FlightDeck tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Get what the tests need
+        run: node .github/flightdeck/run.mjs helpers
+      - name: Give the project a user of its own
+        # It can change neither what runs it nor read what is not meant for it.
+        run: node .github/flightdeck/run.mjs apart
+      - name: Install the packages
+        run: node "$RUNNER_TEMP/run.mjs" install
+      - name: Set up the database
+        run: node "$RUNNER_TEMP/run.mjs" database
+      - name: Build it
+        run: node "$RUNNER_TEMP/run.mjs" build
+      - name: Run the acceptance tests
+        run: node "$RUNNER_TEMP/run.mjs" acceptance

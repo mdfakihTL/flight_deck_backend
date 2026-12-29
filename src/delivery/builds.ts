@@ -31,15 +31,21 @@ export function buildFrom(commit: string, checks: readonly BuildCheck[], unread 
 
 export const sameBuild = (a: Build | null, b: Build | null): boolean => JSON.stringify(a) === JSON.stringify(b);
 
+/** FlightDeck's own run of the code: it says more than whether it builds, and nothing about whether it is live. */
+export const OWN_RUN = 'FlightDeck run';
+const isOwn = (c: BuildCheck): boolean => c.name.startsWith(OWN_RUN);
 const DOES: Readonly<Record<BuildState, string>> = { failed: 'does not build', running: 'is still being built', passed: 'builds' };
 /** "does not build (Vercel)", to follow what it is about. */
 export const buildWords = (b: Build): string =>
-  b.state === 'unknown' ? 'is checked where I may not look (GitHub Actions)' : `${DOES[b.state]} (${inWords([...new Set(b.checks.filter((c) => c.state === b.state).map((c) => c.name))])})`;
+  b.state === 'unknown' ? 'is checked where I may not look (GitHub Actions)' : b.state === 'failed' && b.checks.filter((c) => c.state === 'failed').every(isOwn) ? `goes wrong when it is run (${OWN_RUN})` : `${DOES[b.state]} (${inWords([...new Set(b.checks.filter((c) => c.state === b.state).map((c) => c.name))])})`;
 
+/** For the base branch the question is what the project's own host made of it. FlightDeck's run is told of by itself. */
+const withoutOwnRun = (b: Build | null): Build | null => b && buildFrom(b.commit, b.checks.filter((c) => !isOwn(c)), b.unread);
 /** One commit, or the base branch as it is now. Not being able to look stops nobody, and is never taken for an answer. */
 export async function seeBuild(host: CodeHost | undefined, commit?: string): Promise<Seen> {
   if (!host) return null;
-  return host.build(commit).catch((e: unknown) => {
+  const seen = commit === undefined ? host.build().then(withoutOwnRun) : host.build(commit);
+  return seen.catch((e: unknown) => {
     if (e instanceof UpstreamError) return 'unread';
     throw e;
   });

@@ -144,15 +144,20 @@ export interface TestResult {
   file: string;
   quote: string;
   why: string;
+  /** It was run against the started project, not only read. */
+  ran?: boolean;
 }
 /** What everybody who may see the code reads. It names requirements, never a hidden test. */
 export interface Findings {
   summary: string;
-  tests: { met: number; notMet: number; cannotTell: number; total: number };
+  /** `ran`: how many of them were run against the started project. */
+  tests: { met: number; notMet: number; cannotTell: number; total: number; ran?: number };
   /** Requirement by requirement, the worst result of its tests. */
   requirements: { id: string; verdict: TestResult['verdict']; why: string }[];
   security: RawCheck['security'];
   unasked: RawCheck['unasked'];
+  /** A serious worry about code outside this change. The summary names it, and only a person can settle it. */
+  elsewhere?: boolean;
 }
 
 const squeeze = (s: string): string => s.replace(/\s+/g, ' ').trim();
@@ -241,7 +246,18 @@ const withoutProof = (c: RawCheck, known: readonly CodeFile[]): RawCheck => ({
 
 const WORST = { met: 0, cannot_tell: 1, not_met: 2 } as const;
 
-const isSerious = (s: { severity: string }): boolean => s.severity === 'critical' || s.severity === 'high';
+export const isSerious = (s: { severity: string }): boolean => s.severity === 'critical' || s.severity === 'high';
+
+/** How many tests are met, and requirement by requirement the worst of its tests. */
+export function countOf(results: readonly TestResult[]): Pick<Findings, 'tests' | 'requirements'> {
+  const count = (v: TestResult['verdict']): number => results.filter((r) => r.verdict === v).length;
+  const ran = results.filter((r) => r.ran).length;
+  const requirements = [...new Set(results.map((r) => r.requirement))].map((id) => {
+    const worst = results.filter((r) => r.requirement === id).reduce((a, b) => (WORST[b.verdict] > WORST[a.verdict] ? b : a));
+    return { id, verdict: worst.verdict, why: worst.verdict === 'met' ? '' : worst.why };
+  });
+  return { tests: { met: count('met'), notMet: count('not_met'), cannotTell: count('cannot_tell'), total: results.length, ...(ran ? { ran } : {}) }, requirements };
+}
 
 /**
  * The verdict, by rule. A worry about a file that is not in this change cannot send the story back: its author did not
@@ -252,16 +268,12 @@ export function judge(c: RawCheck, tests: readonly TestCase[], files: readonly C
     const r = c.results.find((x) => x.test === t.id);
     return { test: t.id, requirement: t.requirement, title: t.title, verdict: r?.verdict ?? 'cannot_tell', file: r?.file ?? '', quote: r?.quote ?? '', why: r?.why ?? 'No result.' };
   });
-  const count = (v: TestResult['verdict']): number => results.filter((r) => r.verdict === v).length;
-  const requirements = [...new Set(results.map((r) => r.requirement))].map((id) => {
-    const worst = results.filter((r) => r.requirement === id).reduce((a, b) => (WORST[b.verdict] > WORST[a.verdict] ? b : a));
-    return { id, verdict: worst.verdict, why: worst.verdict === 'met' ? '' : worst.why };
-  });
+  const { tests: counted, requirements } = countOf(results);
   const ours = c.security.filter((s) => files.some((f) => f.path === s.file));
   const elsewhere = c.security.filter((s) => !ours.includes(s));
   const summary = [c.summary, ...elsewhere.map((s) => `A ${s.severity} worry about ${s.file.slice(0, 200)}, which is not part of this change: ${s.problem}${isSerious(s) ? ' A person must look.' : ''}`)].join(' ');
-  const verdict: Verdict = count('not_met') > 0 || ours.some(isSerious) ? 'fail' : count('cannot_tell') > 0 || tests.length === 0 || elsewhere.some(isSerious) ? 'unsure' : 'pass';
-  return { verdict, results, findings: { summary, tests: { met: count('met'), notMet: count('not_met'), cannotTell: count('cannot_tell'), total: results.length }, requirements, security: ours, unasked: c.unasked } };
+  const verdict: Verdict = counted.notMet > 0 || ours.some(isSerious) ? 'fail' : counted.cannotTell > 0 || tests.length === 0 || elsewhere.some(isSerious) ? 'unsure' : 'pass';
+  return { verdict, results, findings: { summary, tests: counted, requirements, security: ours, unasked: c.unasked, ...(elsewhere.some(isSerious) ? { elsewhere: true } : {}) } };
 }
 
 /** What the Coding agent hears when its code goes back: what is wrong, never the test that found it. */
@@ -317,13 +329,14 @@ export interface StoryCheck {
 const RESULT = { met: 'Met', not_met: 'Not met', cannot_tell: 'A person must look' } as const;
 
 /** For everybody: need by need, never test by test, because the build side reads it too. */
-export function reportText(about: { id: string; title: string; version: number; round: number; builds?: string }, checks: readonly StoryCheck[]): string {
+export function reportText(about: { id: string; title: string; version: number; round: number; builds?: string; ran?: string; tried?: string }, checks: readonly StoryCheck[]): string {
   const total = checks.reduce((n, c) => n + c.findings.tests.total, 0);
   const met = checks.reduce((n, c) => n + c.findings.tests.met, 0);
   return [
     `# Test evidence: ${about.title}`,
     `**${about.id}** · version ${about.version} · ${met} of ${total} hidden acceptance tests met`,
-    '> The Testing agent read the code against the hidden tests. Nothing was run: FlightDeck has no dev or UAT environment of this application. Run the test plan there before you accept.',
+    `> ${about.tried ?? 'The Testing agent read the code against the hidden tests, and ran none of them.'} FlightDeck has no dev or UAT environment of this application: run the test plan there before you accept.`,
+    ...(about.ran ? [`**${about.ran}**`] : []),
     ...(about.builds ? [`**${about.builds}** That is what the repository’s own checks say.`] : []),
     ...checks.flatMap((c) => [
       `## ${c.ref}: ${c.title}`,

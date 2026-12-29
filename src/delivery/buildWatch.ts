@@ -4,9 +4,10 @@ import type { CodeHost } from './codeHost.js';
 import { dropOpenQuestions, findRequest, listQuestions, openQuestions, patchRequest, type NewQuestion, type RequestRow } from './deliveryRepo.js';
 import { buildNow } from './facts.js';
 import { BUILD_FAILS, builderRole, codeAt, IS_LIVE, nextQuestion, WAITS_FOR_BUILD, WHY_IT_WAITS } from './jobs/finish.js';
-import { ask, isDone, withoutDone } from './moves.js';
+import { ask, isDone, PUBLISHED, TRYING, withoutDone } from './moves.js';
 import type { ProjectRow } from './projectRepo.js';
 import { placeOf, type CodePlaces } from './repository.js';
+import { endOf, type RunSeen } from './runs.js';
 import { agentSays } from './say.js';
 
 /**
@@ -56,6 +57,13 @@ const whichOf = (r: RequestRow): { commit?: string } | null => {
   if (r.on_hold) return null;
   if (r.stage === 'h4') return r.facts.head ? { commit: r.facts.head } : null;
   return r.stage === 'release' && isDone(r, 'release') ? {} : null;
+};
+
+/** What is out on GitHub Actions for this request. */
+const waitsForRun = (r: RequestRow): 'run' | 'tries' | null => {
+  if (r.on_hold) return null;
+  if (r.stage === 'build' && isDone(r, PUBLISHED)) return 'run';
+  return r.stage === 'test' && isDone(r, TRYING) && r.facts.tries ? 'tries' : null;
 };
 
 async function noteAtReview(tx: Queryable, r: RequestRow, build: Build | null): Promise<Outcome> {
@@ -154,7 +162,30 @@ export function createBuildWatch({ db, places, moved, warn }: WatchDeps): BuildW
     return !was || was.last - was.since <= LONG_MS || Date.now() - was.last >= SELDOM_MS;
   };
 
+  /** The run of the code before the review, or of the hidden tests after the merge. The agent goes on once it is over. */
+  async function lookAtRun(r: RequestRow, of: 'run' | 'tries'): Promise<void> {
+    const wait = r.facts[of];
+    if (!wait || wait.ended) return;
+    const { host } = await placeOf(db, places, r);
+    const seen: RunSeen = await (('head' in wait ? host?.runs?.of(wait.head) : host?.runs?.started(wait.mark)) ?? Promise.resolve('closed' as const)).catch((err: unknown) => {
+      warn({ err, request: r.id }, 'could not look at a run');
+      return 'unread' as const;
+    });
+    const end = endOf(seen, Date.now() - wait.since);
+    if (!end) return;
+    const noted = await db.transaction(async (tx) => {
+      const now = await findRequest(tx, r.id, true);
+      const mine = now?.facts[of];
+      if (!now || !mine || mine.ended || now.stage !== r.stage || mine.since !== wait.since) return false;
+      await patchRequest(tx, now.id, { facts: { ...now.facts, [of]: { ...mine, ...end } } });
+      return true;
+    });
+    if (noted) moved(r.id);
+  }
+
   async function lookAt(r: RequestRow, see: See): Promise<string | null> {
+    const waits = waitsForRun(r);
+    if (waits) return lookAtRun(r, waits).then(() => null);
     const which = whichOf(r);
     if (!which) return null;
     const { project, host } = await placeOf(db, places, r);
@@ -185,7 +216,8 @@ export function createBuildWatch({ db, places, moved, warn }: WatchDeps): BuildW
   /** Those nobody looked at for the longest time come first, so none is left out for good. */
   async function due(): Promise<string[]> {
     const { rows } = await db.query<{ id: string }>(
-      `SELECT id FROM delivery_requests WHERE NOT on_hold AND ((stage = 'h4' AND facts ? 'head' AND NOT coalesce(facts->'build'->>'state' = 'passed' AND facts->'build'->>'commit' = facts->>'head', FALSE)) OR (stage = 'release' AND facts->'done' ? 'release'))
+      `SELECT id FROM delivery_requests WHERE NOT on_hold AND ((stage = 'h4' AND facts ? 'head' AND NOT coalesce(facts->'build'->>'state' = 'passed' AND facts->'build'->>'commit' = facts->>'head', FALSE)) OR (stage = 'release' AND facts->'done' ? 'release')
+         OR (stage = 'build' AND facts->'done' ? 'published' AND NOT coalesce(facts->'run' ? 'ended', FALSE)) OR (stage = 'test' AND facts ? 'tries' AND NOT coalesce(facts->'tries' ? 'ended', FALSE)))
        ORDER BY updated_at DESC, id LIMIT 500`,
     );
     const ids = rows.map((r) => r.id);

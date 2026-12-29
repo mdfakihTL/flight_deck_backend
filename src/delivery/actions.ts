@@ -264,7 +264,7 @@ export async function confirmBuild(db: Db, id: string, who: Actor): Promise<void
     await personSays(tx, r, who, 'COMMAND', '/confirm', { to: 'coding', kind: 'signed', data: { gate: 'H3' }, tech: 'gate: H3\nsignature: dev' });
     await auditPerson(tx, who, { action: '/confirm (Coding agent starts)', target: id, result: 'ok', level: 0 });
     await codeForAll(tx, r, by(who));
-    await enter(tx, r, 'build', { build_way: 'B', approvals: signedBuild(who, 'Way B: /agent build'), facts: { ...r.facts, autoRounds: 0 } });
+    await enter(tx, r, 'build', { build_way: 'B', approvals: signedBuild(who, 'Way B: /agent build'), facts: { ...r.facts, autoRounds: 0, runRounds: 0 } });
     await agentSays(tx, r, 'coding', 'WORKING', 'Started, story by story, on the story branch only.', { kind: 'build_started', feed: { tone: 'agent', text: `The Coding agent started on ${id} after ${who.name}’s /confirm.` } });
   });
 }

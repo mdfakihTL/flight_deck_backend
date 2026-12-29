@@ -328,7 +328,10 @@ export function createEngine(d: EngineDeps): Engine {
     return out;
   };
 
-  const builds = createBuildWatch({ db, places, warn: (about, message) => log.warn(about, message), moved: announce });
+  const builds = createBuildWatch({ db, places, warn: (about, message) => log.warn(about, message), moved: (id) => {
+    announce(id);
+    kick(id);
+  } });
 
   return {
     raise: async (who, given) => {

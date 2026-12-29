@@ -2,6 +2,7 @@ import { buildFrom, type BuildCheck } from '../src/delivery/builds.js';
 import type { CodeFile } from '../src/delivery/coder.js';
 import type { BranchCommit, CodeHome, CodeHost } from '../src/delivery/codeHost.js';
 import type { ChatOptions, OpenWebUIClient } from '../src/radar/openWebUI.js';
+import { runFiles } from '../src/delivery/runFiles.js';
 import { POINTS } from '../src/delivery/specs.js';
 import { UpstreamError } from '../src/radar/upstream.js';
 
@@ -76,12 +77,17 @@ export const checkReply = (prompt: string, bad: readonly string[] = [], over: Re
   security: [], unasked: [], summary: 'Read in full.', ...over,
 });
 
-export type JobName = 'sort' | 'duplicates' | 'bug' | 'research' | 'plain' | 'brd' | 'readiness' | 'design' | 'mockup' | 'spec' | 'hidden' | 'schematic' | 'pack' | 'readback' | 'pick' | 'code' | 'selfdiff' | 'scan' | 'check' | 'guide' | 'release' | 'notes';
+/** A small program for every hidden test in the prompt. */
+export const programReply = (prompt: string): object => ({ shared: '', tests: [...prompt.matchAll(/^(A\d+) \(/gm)].map((m) => ({ id: m[1], code: "const r = await api('GET', '/'); assert.equal(r.status, 200);" })), left_out: [] });
+/** The same cause for every test that failed. */
+export const causeReply = (prompt: string, cause: 'code' | 'test' | 'cannot_tell'): object => ({ results: [...prompt.matchAll(/^(A\d+) \(/gm)].map((m) => ({ id: m[1], cause, why: 'Nothing is stored.' })) });
+
+export type JobName = 'sort' | 'duplicates' | 'bug' | 'research' | 'plain' | 'brd' | 'readiness' | 'design' | 'mockup' | 'spec' | 'hidden' | 'schematic' | 'pack' | 'readback' | 'pick' | 'code' | 'selfdiff' | 'scan' | 'check' | 'program' | 'cause' | 'guide' | 'release' | 'notes';
 /** Which job a call is, by the agent it goes to and, where one agent has two, by the words of the job. */
 const JOB_OF: Readonly<Record<string, JobName | ((p: string) => JobName)>> = {
   'fd-intake': 'sort', 'fd-sub-dup-finder': 'duplicates', 'fd-sub-bug-repro': 'bug', 'fd-requirements': 'research', 'fd-sub-plain-writer': 'plain', 'fd-specs': (p) => (p.includes('Job (1)') ? 'brd' : 'spec'), 'fd-sub-brd-check': 'readiness', 'fd-uxui': 'design',
   'fd-sub-mockup-maker': 'mockup', 'fd-sub-hidden-test-writer': 'hidden', 'fd-sub-ctx-schematic': 'schematic', 'fd-devops': (p) => (p.includes('Job (1)') ? 'pack' : 'release'), 'fd-coding': (p) => (p.includes('Job (1)') ? 'readback' : 'pick'), 'fd-sub-coding-engine': 'code',
-  'fd-sub-build-selfdiff': 'selfdiff', 'fd-sub-scan-explainer': 'scan', 'fd-testing': 'check', 'fd-sub-uat-guide': 'guide', 'fd-sub-release-scribe': 'notes',
+  'fd-sub-build-selfdiff': 'selfdiff', 'fd-sub-scan-explainer': 'scan', 'fd-testing': (p) => (p.includes('into programs') ? 'program' : p.includes('were run against') ? 'cause' : 'check'), 'fd-sub-uat-guide': 'guide', 'fd-sub-release-scribe': 'notes',
 };
 
 export type Reply = string | object | ((prompt: string, n: number) => string | object | Promise<string | object>);
@@ -99,7 +105,7 @@ export function fakeChat(over: Partial<Record<JobName, Reply>> = {}): FakeChat {
     mockup: `<!DOCTYPE html><html><head><title>x</title></head><body><script>alert(1)</script><h1>Reminders</h1>${'<p onclick="x()">Row</p>'.repeat(30)}</body></html>`,
     schematic: '# What it is\n\nThe fees API. '.repeat(20), pack: { edit: [{ file: 'src/fees', why: 'The job goes there' }], conventions: ['Small files'], tables: ['messages: id'], others: [], keep_green: [], unknown: [] },
     readback: { will_do: ['Add a daily job'], will_not_do: ['Touch other branches'], files: ['src/s1/work.ts'], unsure: [] }, pick: { files: [] }, code: (p) => codeReply(p), selfdiff: { summary: 'A job and a list. Look at the job first.', odd: [] },
-    scan: { findings: [], summary: 'Nothing unsafe.' }, check: (p) => checkReply(p), guide: { steps: [{ do: 'Open the list', see: 'Who was reminded' }, { do: 'Sign in as a learner', see: 'You are refused' }], ask: [] },
+    scan: { findings: [], summary: 'Nothing unsafe.' }, check: (p) => checkReply(p), program: (p) => programReply(p), cause: (p) => causeReply(p, 'code'), guide: { steps: [{ do: 'Open the list', see: 'Who was reminded' }, { do: 'Sign in as a learner', see: 'You are refused' }], ask: [] },
     notes: { headline: 'Fee reminders on WhatsApp', what: ['Learners get a message three days before'], who: 'Learners and the fee team', how_to_start: 'Nothing to do' }, ...over,
   };
   const prompts: FakeChat['prompts'] = [];
@@ -132,6 +138,8 @@ export interface FakeRepo extends CodeHost {
   /** What the repository's own checks say about a branch and about the base branch. Nobody checks anything by default. */
   checks: (at: 'branch' | 'base') => BuildCheck[];
   refuseChecks?: Error;
+  /** What GitHub says to a token without the right to add workflows. */
+  refuseWorkflow?: Error;
   /** Files on a branch that nobody is shown. */
   closed: Set<string>;
   /** The head of a branch, as it is now. */
@@ -162,8 +170,9 @@ export function fakeRepo(repo = 'tle/fees-api', files: Record<string, string> = 
     },
     push: (changed) => step(() => Object.entries(changed).forEach(([p, c]) => (c === null ? base.delete(p) : base.set(p, c)))),
     tree: async () => ({ commit: now(), paths: [...base.keys()], taken: [...base.keys()] }),
-    read: async (path, commit) => (earlier.get(commit) ?? base).get(path) ?? null,
+    read: async (path, commit) => (earlier.get(commit) ?? [...branches].find(([b]) => headOf(b) === commit)?.[1] ?? base).get(path) ?? null,
     commit: async (c) => {
+      if (me.refuseWorkflow && c.files.some((f) => f.path.startsWith('.github/'))) throw me.refuseWorkflow;
       if (!branches.has(c.branch)) began.set(c.branch, new Map(base));
       const b = branches.get(c.branch) ?? new Map(base);
       c.files.forEach((f) => b.set(f.path, f.content));
@@ -176,7 +185,7 @@ export function fakeRepo(repo = 'tle/fees-api', files: Record<string, string> = 
     changes: async (branch) => {
       const b = branches.get(branch);
       if (!b) return null;
-      const all = [...b].filter(([p, c]) => !p.startsWith('.pipeline/') && base.get(p) !== c);
+      const all = [...b].filter(([p, c]) => !p.startsWith('.pipeline/') && base.get(p) !== c && !runFiles('main').some((f) => f.path === p && f.content === c));
       return { head: headOf(branch), files: all.filter(([p]) => !me.closed.has(p)).map(([path, content]): CodeFile => ({ action: base.has(path) ? 'change' : 'new', path, content })), unread: all.filter(([p]) => me.closed.has(p)).map(([path]) => ({ path, secret: true })) };
     },
     // Whoever changes a branch without a commit of FlightDeck is somebody else.
