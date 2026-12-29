@@ -28,7 +28,8 @@ migrations run at that start. So before a merge to `main`:
 2. Make a Neon branch or note the time: Neon can go back to a moment.
 3. Set new settings on Render **first**: a missing one is reported in the log at start, a wrong one stops the start and
    Render keeps the old version running.
-4. Merge. Then `npm run smoke -- https://flightdeck-api-u7bf.onrender.com https://flightdeck-red-theta.vercel.app`.
+4. Merge. `https://flightdeck-api-u7bf.onrender.com/healthz` names the commit that runs (`version`): wait until it is yours, or
+   press *Manual Deploy* on Render. Then `npm run smoke -- https://flightdeck-api-u7bf.onrender.com https://flightdeck-red-theta.vercel.app`.
 
 ### Going live with the fifteen steps (migrations 011 to 016)
 

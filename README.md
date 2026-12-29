@@ -33,7 +33,7 @@ To make a signed-in call, send `Authorization: Bearer <token>` with the token fr
 
 | Method and path | Who | What it does |
 |---|---|---|
-| `GET /healthz` | anyone | Checks the server and the database (Render's health check). |
+| `GET /healthz` | anyone | Checks the server and the database (Render's health check). On Render it also names the commit that runs. |
 | `POST /api/auth/login` | anyone | Takes `{ username, password }` and returns `{ token, expiresAt, user, settings }`. |
 | `GET /api/auth/me` | signed in | Returns the account behind the token, and the app-wide `settings` (`{ demoData }`). |
 | `POST /api/auth/logout` | signed in | Ends this session. |
@@ -277,7 +277,8 @@ signs those accounts out.
    - `OPENWEBUI_BASE_URL` and `OPENWEBUI_API_KEY`
    - `PROJECT_MEMORY_KEY`: the Radar's own key (`pm_radar_…`)
    - `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_WEBHOOK_SECRET` (see [docs/jira.md](docs/jira.md))
-3. Deploy. Migrations run on every start. Check `https://<service>.onrender.com/healthz`.
+3. Deploy. Migrations run on every start. Check `https://<service>.onrender.com/healthz`:
+   `version` has to be the commit you deployed.
 4. In Vercel, set `VITE_API_BASE_URL=https://<service>.onrender.com` on the FlightDeck project (type
    Config: it is a public address, not a secret) and redeploy, since the value is written into the page
    at build time. Then put the Vercel address in the API's `CORS_ORIGINS`.

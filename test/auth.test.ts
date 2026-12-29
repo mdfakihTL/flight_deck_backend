@@ -179,6 +179,12 @@ describe('the API around sign-in', () => {
     expect(r).toEqual({ status: 200, body: { success: true, data: { status: 'ok', db: 'up' } } });
   });
 
+  it('says in the health check which version runs', async () => {
+    const live = await testApp({ db, config: testConfig({ version: '387543e' }) });
+    expect((await call(live, 'GET', '/healthz')).body.data).toEqual({ status: 'ok', db: 'up', version: '387543e' });
+    await live.close();
+  });
+
   it('says 503 when the database is down', async () => {
     const down = await testApp({ db: { ...db, ping: async () => false } });
     expect((await call(down, 'GET', '/healthz')).status).toBe(503);

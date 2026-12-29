@@ -122,7 +122,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.get('/', { config: { rateLimit: false } }, async () => ok({ name: 'flight-deck-backend', health: '/healthz' }));
   app.get('/healthz', { config: { rateLimit: false } }, async (_req, reply) => {
     const up = await db.ping();
-    return reply.status(up ? 200 : 503).send(up ? ok({ status: 'ok', db: 'up' }) : fail('db_down', 'The database is not answering.'));
+    return reply.status(up ? 200 : 503).send(up ? ok({ status: 'ok', db: 'up', ...(config.version ? { version: config.version } : {}) }) : fail('db_down', 'The database is not answering.'));
   });
 
   const guards = makeGuards(db);

@@ -50,6 +50,8 @@ export interface Config {
   env: 'development' | 'test' | 'production';
   port: number;
   host: string;
+  /** The commit that runs, short. Unset on a computer of our own. */
+  version?: string;
   /** Proxies in front of the server whose X-Forwarded-For entries are trusted (Render: 3, Cloudflare + Render's proxy). 0 trusts none. */
   trustProxyHops: number;
   /** A header a trusted proxy always sets to the visitor's address (Render: cf-connecting-ip). */
@@ -131,6 +133,8 @@ const EnvSchema = z.object({
   JIRA_SYNC_SECONDS: z.coerce.number().int().min(0).max(3_600).optional(),
   APP_URL: optionalText,
   RENDER_EXTERNAL_URL: optionalText,
+  // Set by Render itself. It is only shown, so a strange one must not stop the server.
+  RENDER_GIT_COMMIT: z.string().trim().regex(/^[0-9a-f]{7,40}$/).catch(''),
   GITHUB_REPO: z.string().trim().regex(/^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})?$/, 'GITHUB_REPO must be owner/name, eg teamlease/alumni.').default(''),
   GITHUB_TOKEN: optionalText,
   GITHUB_OWNER: z.string().trim().regex(/^([A-Za-z0-9-]{1,39})?$/, 'must be a GitHub account or organisation, eg teamlease').default(''),
@@ -250,6 +254,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     env: e.NODE_ENV,
     port: e.PORT,
     host: e.HOST,
+    ...(e.RENDER_GIT_COMMIT ? { version: e.RENDER_GIT_COMMIT.slice(0, 7) } : {}),
     trustProxyHops: e.TRUST_PROXY_HOPS,
     ...(e.CLIENT_IP_HEADER ? { clientIpHeader: e.CLIENT_IP_HEADER } : {}),
     databaseUrl: e.DATABASE_URL,

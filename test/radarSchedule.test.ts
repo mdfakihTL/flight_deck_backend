@@ -306,4 +306,10 @@ describe('the server’s own address', () => {
     expect(loadConfig(base).publicUrl).toBeUndefined();
     expect(loadConfig({ ...base, RENDER_EXTERNAL_URL: 'http://inside' }).publicUrl).toBeUndefined();
   });
+
+  it('knows its own version from Render, and starts without one', () => {
+    expect(loadConfig({ ...base, RENDER_GIT_COMMIT: '387543e0c1f2a3b4c5d6e7f8091a2b3c4d5e6f70' }).version).toBe('387543e');
+    // Only a commit is shown to everybody, never something else that stands there.
+    for (const RENDER_GIT_COMMIT of [undefined, '', 'main', '<b>x</b>']) expect(loadConfig({ ...base, RENDER_GIT_COMMIT }).version).toBeUndefined();
+  });
 });
